@@ -251,7 +251,7 @@
             "sources": [
                 {
                     "type": "git",
-                    "url": "https://github.com/nonary/moonlight-qt.git",
+                    "url": "https://github.com/andygrundman/moonlight-qt.git",
                     "disable-shallow-clone": true,
                     "commit": "0000000000000000000000000000000000000000"
                 },

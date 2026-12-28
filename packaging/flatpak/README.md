@@ -19,6 +19,15 @@ named by `SteamVirtualGamepadInfo` to identify the physical controller for each
 slot. The package grants read-only access to this file in Steam’s standard
 data directory so Moonlight can show the active controller’s button prompts.
 
+## Steam Deck test builds
+
+Push to `andyg.sptp-clock-sync-nonary-qt` with Actions enabled to run
+**Steam Deck test Flatpak**. Each run builds the pushed commit from the
+triggering repository, including its pinned submodules. After verification,
+download `Moonlight-Flatpak-6.2.0-daily.<run number>` from the Actions run
+and extract the x86_64 bundle. Follow the install instructions below.
+This workflow uploads an artifact without publishing a release.
+
 ## Build
 
 Build from a committed checkout. Use a staging directory so the generated

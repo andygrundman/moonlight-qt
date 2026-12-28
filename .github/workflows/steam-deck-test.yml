@@ -1,0 +1,16 @@
+name: Steam Deck test Flatpak
+
+on:
+  push:
+    branches:
+      - andyg.sptp-clock-sync-nonary-qt
+
+permissions:
+  contents: read
+
+jobs:
+  flatpak:
+    uses: ./.github/workflows/build-flatpak.yml
+    with:
+      source_ref: ${{ github.sha }}
+      ci_version: 6.2.0-daily.${{ github.run_number }}

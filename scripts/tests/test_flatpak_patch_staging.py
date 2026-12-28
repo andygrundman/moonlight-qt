@@ -38,7 +38,15 @@ class FlatpakPatchStagingTests(unittest.TestCase):
                 args = [sys.executable, str(root / 'scripts/prepare-flatpak.py'), source, version]
                 if nightly_mode:
                     args.append('--nightly')
-                subprocess.run(args, cwd=root, check=True)
+                env = os.environ.copy()
+                env.pop('GITHUB_REPOSITORY', None)
+                original = json.loads((root / MANIFEST).read_text())
+                app = next(m for m in original['modules'] if m['name'] == 'moonlight')
+                expected_url = app['sources'][0]['url']
+                if nightly_mode:
+                    env['GITHUB_REPOSITORY'] = 'test-owner/deck-fork'
+                    expected_url = 'https://github.com/test-owner/deck-fork.git'
+                subprocess.run(args, cwd=root, check=True, env=env)
                 manifest = json.loads((root / MANIFEST).read_text())
                 modules = {module['name']: module for module in manifest['modules']}
                 patches = [s for s in modules['libplacebo']['sources'] if s['type'] == 'patch']
@@ -47,6 +55,7 @@ class FlatpakPatchStagingTests(unittest.TestCase):
                 self.assertEqual(staged.parent, (root / MANIFEST.parent).resolve())
                 self.assertEqual(staged.read_bytes(), (ROOT / PATCH).read_bytes())
                 self.assertEqual(modules['moonlight']['sources'][0]['commit'], source)
+                self.assertEqual(modules['moonlight']['sources'][0]['url'], expected_url)
                 self.assertEqual(modules['moonlight']['sources'][1]['commands'],
                                  [f'echo {version} > app/version.txt'])
 

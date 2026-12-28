@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -40,6 +41,9 @@ def main():
         if result.stdout.strip() != args.source:
             parser.error("local checkout HEAD differs from the requested commit")
         source["url"] = checkout.as_uri()
+    elif repository := os.environ.get("GITHUB_REPOSITORY"):
+        # Flatpak Builder fetches the app separately from actions/checkout.
+        source["url"] = f"https://github.com/{repository}.git"
 
     for dependency in modules.values():
         for patch in dependency.get("sources", []):
