@@ -1,5 +1,6 @@
 #pragma once
 
+#include "../frameidentity.h"
 #include <cstdint>
 #include <memory>
 #include "pacer/vrr/presentationtiming.h"
@@ -361,6 +362,7 @@ struct VrrPresentRequest {
     float repairPhase = 0;
     // Local origin for the aggregate estimate on hosts without capture timing.
     uint64_t decoderOutputUs = 0;
+    FrameIdentity captureIdentity;
 };
 
 struct VrrPrepareResult {

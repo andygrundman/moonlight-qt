@@ -18,7 +18,7 @@ class VrrPacingWorker;
 class Pacer
 {
 public:
-    explicit Pacer(IFFmpegRenderer* renderer);
+    explicit Pacer(IFFmpegRenderer* renderer, bool trackSptp = false);
     ~Pacer();
     void shutdown();
     bool initialize(SDL_Window* window, int streamFps, bool vsync, bool nativePresentation,

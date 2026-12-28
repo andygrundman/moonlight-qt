@@ -148,6 +148,7 @@ NvComputer::NvComputer(NvHTTP& http, QString serverInfo)
         }
     }
 
+    sptpPort = NvHTTP::getXmlString(serverInfo, "SptpPort").toUShort();
     QString codecSupport = NvHTTP::getXmlString(serverInfo, "ServerCodecModeSupport");
     if (!codecSupport.isEmpty()) {
         this->serverCodecModeSupport = codecSupport.toInt();
@@ -585,6 +586,7 @@ bool NvComputer::update(const NvComputer& that)
     ASSIGN_IF_CHANGED(externalPort);
     ASSIGN_IF_CHANGED(pairState);
     ASSIGN_IF_CHANGED(serverCodecModeSupport);
+    ASSIGN_IF_CHANGED(sptpPort);
     ASSIGN_IF_CHANGED(pyrowaveTransport.critical_fec_percentage);
     ASSIGN_IF_CHANGED(pyrowaveTransport.min_parity_shards);
     ASSIGN_IF_CHANGED(pyrowaveHostLinkMbps);

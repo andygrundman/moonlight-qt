@@ -143,6 +143,8 @@ public:
     ClientPacingWarning& clientPacingWarning() { return m_ClientPacingWarning; }
     bool hevcPacingAlternative() const { return m_HevcPacingAlternative; }
 
+    bool frameTimingRequested() const { return m_StreamConfig.frameTimingIntervalMs > 0; }
+
     int streamColorRange() const
     {
         return m_StreamConfig.colorRange;

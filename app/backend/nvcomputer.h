@@ -98,6 +98,7 @@ public:
     QVector<NvDisplayMode> displayModes;
     int maxLumaPixelsHEVC;
     int serverCodecModeSupport;
+    unsigned short sptpPort = 0;
     // Optional paired-host /serverinfo extension; zero means unknown.
     pyrowave::bandwidth::transport_t pyrowaveTransport;
     uint32_t pyrowaveHostLinkMbps = 0;

@@ -12,6 +12,7 @@
 #include <QMutex>
 
 #include "capturelatency.h"
+#include "presenttracker.h"
 #include "../ivrrframepresenter.h"
 #include "vrr/readinesswindow.h"
 #include "../../timinggraph.h"
@@ -23,6 +24,7 @@
 // state always describe one coherent publication.
 struct PacerTelemetrySnapshot {
     uint64_t sequence = 0;
+    PresentTracker::Totals sptp;
 
     uint64_t renderedFrames = 0;
     uint64_t pacerDroppedFrames = 0;
@@ -126,8 +128,18 @@ struct VrrTelemetrySample {
 class CapturePresentationHistory {
 public:
     using ClockReader = bool (*)(uint64_t, LI_CAPTURE_CLOCK_ESTIMATE*);
-    explicit CapturePresentationHistory(ClockReader clock, bool fromDecoderOutput = false) :
-        m_ReadClock(clock), m_FromDecoderOutput(fromDecoderOutput) {}
+    explicit CapturePresentationHistory(ClockReader clock, bool fromDecoderOutput = false,
+                                        std::unique_ptr<PresentTracker> tracker = {}) :
+        m_ReadClock(clock), m_FromDecoderOutput(fromDecoderOutput), m_Tracker(std::move(tracker)) {}
+
+    PresentTracker::Totals sptpTotals(uint64_t nowUs)
+    {
+        if (!m_Tracker) return {};
+        QMutexLocker lock(&m_Lock);
+        // Resolve metadata received between the last present and this snapshot.
+        if (!m_Closed) m_Tracker->processPending(nowUs);
+        return m_Tracker->totals();
+    }
 
     bool fromDecoderOutput() const { return m_FromDecoderOutput; }
 
@@ -148,6 +160,7 @@ public:
     {
         QMutexLocker lock(&m_Lock);
         ++m_Epoch;
+        if (m_Tracker) m_Tracker->reset();
         clearClockHistory();
     }
 
@@ -180,7 +193,8 @@ public:
     // Shared by the native worker and buffered renderer callback. Keep DXGI
     // refresh evidence separate from the scheduler's display-event stream.
     void recordFeedback(const VrrPresentFeedback& feedback, uint64_t hostUs,
-                        uint64_t decoderOutputUs, uint64_t observedUs, uint64_t epoch = 0)
+                        uint64_t decoderOutputUs, uint64_t observedUs, uint64_t epoch = 0,
+                        FrameIdentity identity = {})
     {
         using Vrr13::PresentationTimeKind;
         Overlay::TimingGraphInput event;
@@ -220,6 +234,24 @@ public:
                 (kind == PresentationTimeKind::DisplayEvent && feedback.latchTimeUs <= observedUs));
             event.displayId = feedback.latchSubmissionId;
             event.displayUs = feedback.latchTimeUs;
+        }
+        // Consume the same validated Vulkan timestamps as the existing HUD.
+        // A report can refer to a much earlier submission, even on a failed present.
+        if (m_Tracker && feedback.nativeBackendValid &&
+                feedback.nativeBackend == VrrNativePresentationBackend::Vulkan) {
+            QMutexLocker lock(&m_Lock);
+            if (m_Closed || (epoch && epoch != m_Epoch)) return;
+            if (feedback.captureTimingDiscontinuity) {
+                m_Tracker->reset();
+            }
+            else {
+                if (event.submitted && event.idValid)
+                    m_Tracker->trackPresent(event.submissionId, identity, event.submissionUs);
+                if (event.displayValid && !feedback.captureDisplayIsNested)
+                    m_Tracker->notifyDisplayed(event.displayId, event.displayUs,
+                                               kind == PresentationTimeKind::DisplayEstimate);
+                m_Tracker->processPending(observedUs, feedback.captureDiscardThroughId);
+            }
         }
         CaptureDisplayHints hints;
         const bool dxgi = feedback.nativeBackend == VrrNativePresentationBackend::Dxgi;
@@ -304,12 +336,15 @@ private:
     uint64_t m_ClockGeneration = 0, m_LastClockCaptureUs = 0;
     int64_t m_ClockOffsetUs = 0;
     CaptureLatency m_Latency;
+    std::unique_ptr<PresentTracker> m_Tracker;
 };
 
 class PacerTelemetry {
 public:
-    explicit PacerTelemetry(CapturePresentationHistory::ClockReader clock = nullptr, bool fromDecoderOutput = false)
-        : m_CaptureHistory(clock ? std::make_shared<CapturePresentationHistory>(clock, fromDecoderOutput) : nullptr) {}
+    explicit PacerTelemetry(CapturePresentationHistory::ClockReader clock = nullptr, bool fromDecoderOutput = false,
+                            std::unique_ptr<PresentTracker> tracker = {})
+        : m_CaptureHistory(clock ? std::make_shared<CapturePresentationHistory>(
+              clock, fromDecoderOutput, std::move(tracker)) : nullptr) {}
 
     Overlay::TimingGraphSnapshot timingGraphSnapshot(uint64_t atUs = 0) const
     {
@@ -351,9 +386,9 @@ public:
     }
 
     void recordCapturePresentation(const VrrPresentFeedback& feedback, uint64_t hostUs,
-                                   uint64_t decoderOutputUs, uint64_t observedUs)
+                                   uint64_t decoderOutputUs, uint64_t observedUs, FrameIdentity identity = {})
     {
-        if (m_CaptureHistory) m_CaptureHistory->recordFeedback(feedback, hostUs, decoderOutputUs, observedUs);
+        if (m_CaptureHistory) m_CaptureHistory->recordFeedback(feedback, hostUs, decoderOutputUs, observedUs, 0, identity);
     }
 
     void beginVrrSession()

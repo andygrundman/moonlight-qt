@@ -52,9 +52,12 @@ static void checkReorderedDecode()
         int result;
         while ((result = avcodec_receive_frame(decode, output)) == 0) {
             assert(output->pts >= 0 && output->pts < 8);
-            assert(FrameCaptureTimestamp::take(output) ==
+            FrameIdentity identity;
+            assert(FrameCaptureTimestamp::take(output, &identity) ==
                 (output->pts == 3 ? 0 : 10000 + uint64_t(output->pts)));
-            assert(FrameCaptureTimestamp::take(output) == 0);
+            assert(identity.valid && identity.frameNumber == output->pts &&
+                   identity.rtpTimestamp == uint32_t(output->pts * 750));
+            assert(FrameCaptureTimestamp::take(output, &identity) == 0 && !identity.valid);
             displayed.push_back(output->pts);
             av_frame_unref(output);
         }
@@ -64,7 +67,8 @@ static void checkReorderedDecode()
         int result;
         while ((result = avcodec_receive_packet(encode, packet)) == 0) {
             submitted.push_back(packet->pts);
-            FrameCaptureTimestamp::attach(packet, packet->pts == 3 ? 0 : 10000 + uint64_t(packet->pts));
+            FrameCaptureTimestamp::attach(packet, packet->pts == 3 ? 0 : 10000 + uint64_t(packet->pts),
+                                          {int(packet->pts), uint32_t(packet->pts * 750), true});
             assert(avcodec_send_packet(decode, packet) == 0);
             av_packet_unref(packet);
             receive();

@@ -76,6 +76,23 @@ inline const char* captureEndpoint(const CaptureLatencyStats& capture)
     }
 }
 
+inline std::string formatSptpLatency(uint64_t displayUs, uint64_t displaySamples,
+                                     uint64_t estimateUs, uint64_t estimateSamples)
+{
+    std::string result;
+    const auto append = [&](const char* endpoint, uint64_t totalUs, uint64_t samples) {
+        if (!samples) return;
+        char line[128];
+        std::snprintf(line, sizeof(line), "SPTP capture to %s: %.2f ms avg (%llu %s)\n",
+                      endpoint, totalUs / (1000.0 * samples), static_cast<unsigned long long>(samples),
+                      samples == 1 ? "frame" : "frames");
+        result += line;
+    };
+    append("OS display", displayUs, displaySamples);
+    append("display (Gamescope est.)", estimateUs, estimateSamples);
+    return result.empty() ? "SPTP capture to display: N/A\n" : result;
+}
+
 inline std::string formatCaptureLatency(const CaptureLatencyStats& capture,
                                         std::optional<PipelineLatency> pipelineMs = std::nullopt,
                                         bool detailed = false)

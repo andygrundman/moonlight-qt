@@ -13,8 +13,9 @@ any other display, presentation is on fixed
 refreshes and the controller plans whole refreshes (section 9.1). V-Sync off
 presents at the buffered source deadline. The VRR setting also selects the
 below-refresh maximum FPS preset. Ultra Low Latency requests a qualified native
-presenter independently. The latency HUD sections reflect the M6 changes on
-top of `61cff94a`.
+presenter independently. The original latency HUD sections reflect the M6 changes on
+top of `61cff94a`. The Vulkan SPTP comparison uses the application at
+`d3c96b9f` with common-c `99b043cb` and the integration described below.
 The original Valve Steam Link SLVideo decoder owns its own external presentation.
 The opt-in Windows Composition gap refresh uses first-packet RTP timing and
 verified independent-flip feedback as described in section 10.4.
@@ -126,7 +127,7 @@ excludes time in the call and the OS queue. Compare latency modes using the
 same endpoint and statistic. None of these paths measures optical scanout,
 input latency or the time the game took to produce a frame.
 
-Common-c requests up to four initial probes at intervals of at least 200 ms
+For the legacy clock, common-c requests up to four initial probes at intervals of at least 200 ms
 and probes at intervals of at least 500 ms afterward. Only one encrypted
 request is outstanding, with a one-second timeout. A two-second window limits
 how long the client can use a reply. For the frame's capture timestamp, the
@@ -138,7 +139,7 @@ client time invalidate history and leave timing unavailable until another
 compatible reply arrives. Overlap does not rule out clock steps within the
 bounds of the probes. No uncertainty reduction comes from intersecting probes.
 
-The HUD reports median and p95 for matched frames over five seconds. A
+The legacy HUD reports median and p95 for matched frames over five seconds. A
 display source needs a sample in the last two seconds. The clock ± value includes clock conversion
 allowances, rounded up to a tenth of a millisecond. It does not bound the error
 of a scanout prediction. DXGI uses separate timing ranges described below.
@@ -149,6 +150,23 @@ that API, FFmpeg capture timing is unavailable. PyroWave pairs its synchronous
 decode result with the metadata only when it queues an output. The presentation
 history tracks successful native submissions by ID and drops duplicate host
 captures, unmatched events, and retired clock or display epochs.
+
+Linux builds with Vulkan support also read `SptpPort` from server info.
+Unless capture timing is disabled, a nonzero port enables SPTP and requests
+every frame's capture timestamp (`frameTimingIntervalMs = 1`). This negotiation
+precedes final renderer selection. Only the Vulkan frontend creates the
+[PresentTracker](app/streaming/video/ffmpeg-renderers/pacer/presenttracker.h).
+This path works independently of the legacy capture header and clock.
+Common-c converts the host's monotonic nanoseconds to client microseconds
+using its SPTP offset and drift estimate. Frame timing packets arrive separately
+on the control stream and can follow the video by about 150 ms.
+
+The SPTP row reports an arithmetic mean and matched frame count over the
+same two stats windows as the other video averages. The detailed session
+log uses cumulative totals. A sample belongs to the window in which it was
+resolved. Compare only like endpoints. The legacy median and p95 have a
+different window and may cover different frames, so a difference between the
+rows alone does not measure clock error.
 
 Windows Composition uses qualified independent-flip present IDs. Legacy DXGI
 reports a refresh reference and an image ID (section on DXGI statistics below).
@@ -2040,6 +2058,21 @@ enter the HUD after warmup. Predictions ahead of the poll are counted only
 after their timestamps pass. These paths also support the local
 decoder-to-display span without host capture timestamps. The timing graph
 and display interval score accept measured events only.
+
+Both buffered and adaptive Vulkan use the existing presentation history lock
+to correlate accepted submission IDs with later reports. The SPTP tracker
+holds up to 512 pending IDs for one second. It uses the original frame number
+and RTP timestamp carried through FFmpeg packet metadata or synchronous
+PyroWave output. Reconstructed frames have no capture identity. On feedback
+and stats reads, the tracker retries `LiGetFrameCaptureTimeUs()` until it gets
+`FRAME_TIMING_EXACT`. Exact describes the host entry, not clock accuracy.
+Only a matching, non-nested OS event or an elapsed Gamescope estimate can
+complete a sample. Each has its own sum and count. Submission-only timing,
+RTP extrapolation, missing identities and discarded commits contribute no
+samples. Display epoch changes and SPTP resets invalidate pending matches.
+This observer does not change controller input, trace data or presentation
+deadlines.
+
 Gamescope in Ultra Low Latency mode or at full refresh bounds its completion polling to 125 µs sleeps around
 the expected return, based on the previous retirement and the display period.
 Outside that window it can sleep up to 1 ms. Only a matching record opens the slot.

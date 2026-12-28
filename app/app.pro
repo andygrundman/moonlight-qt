@@ -339,6 +339,8 @@ ffmpeg {
         streaming/video/ffmpeg-renderers/sdlvid.h \
         streaming/video/ffmpeg-renderers/swframemapper.h \
         streaming/video/ffmpeg-renderers/pacer/pacer.h \
+        streaming/video/frameidentity.h \
+        streaming/video/ffmpeg-renderers/pacer/presenttracker.h \
         streaming/video/ffmpeg-renderers/pacer/pacertelemetry.h \
         streaming/video/ffmpeg-renderers/pacer/vrrpacingworker.h \
         streaming/video/ffmpeg-renderers/ivrrframepresenter.h \

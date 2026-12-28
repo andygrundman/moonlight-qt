@@ -679,7 +679,9 @@ bool FFmpegVideoDecoder::completeInitialization(const AVCodec* decoder, enum AVP
 
     // Don't bother initializing Pacer if we're not actually going to render
     if (testMode != TestMode::TestFrameOnly) {
-        m_Pacer = new Pacer(m_FrontendRenderer);
+        m_TrackSptp = !m_TestOnly && Session::get() && Session::get()->frameTimingRequested() &&
+            m_FrontendRenderer->getRendererType() == IFFmpegRenderer::RendererType::Vulkan;
+        m_Pacer = new Pacer(m_FrontendRenderer, m_TrackSptp);
         if (!m_Pacer->initialize(params->window, params->frameRate,
                                  params->enableVsync,
                                  params->enableVrr,
@@ -721,7 +723,7 @@ bool FFmpegVideoDecoder::initializeAVCodecContext(const AVCodec* decoder, enum A
     // Always request low delay decoding
     m_VideoDecoderCtx->flags |= AV_CODEC_FLAG_LOW_DELAY;
 #ifdef AV_CODEC_FLAG_COPY_OPAQUE
-    if (LiIsCaptureTimingEnabled()) {
+    if (LiIsCaptureTimingEnabled() || m_TrackSptp) {
         m_VideoDecoderCtx->flags |= AV_CODEC_FLAG_COPY_OPAQUE;
     }
 #endif
@@ -1058,6 +1060,10 @@ void FFmpegVideoDecoder::addVideoStats(VIDEO_STATS& src, VIDEO_STATS& dst)
     dst.totalClientProcessingTimeUs += src.totalClientProcessingTimeUs;
     dst.totalQueuePacingTimeUs += src.totalQueuePacingTimeUs;
     dst.totalRenderingTimeUs += src.totalRenderingTimeUs;
+    dst.sptpDisplayUs += src.sptpDisplayUs;
+    dst.sptpDisplaySamples += src.sptpDisplaySamples;
+    dst.sptpEstimateUs += src.sptpEstimateUs;
+    dst.sptpEstimateSamples += src.sptpEstimateSamples;
 
     if (dst.minHostProcessingLatency == 0) {
         dst.minHostProcessingLatency = src.minHostProcessingLatency;
@@ -1101,7 +1107,12 @@ void FFmpegVideoDecoder::syncPacerTelemetry()
     }
 
     const PacerTelemetrySnapshot snapshot = m_Pacer->telemetrySnapshot();
-    if (snapshot.sequence == m_LastPacerTelemetry.sequence) {
+    // A late timing packet can complete a sample without a new submission.
+    const auto& timing = snapshot.sptp;
+    const auto& previous = m_LastPacerTelemetry.sptp;
+    if (snapshot.sequence == m_LastPacerTelemetry.sequence &&
+            timing.displaySamples == previous.displaySamples &&
+            timing.estimateSamples == previous.estimateSamples) {
         return;
     }
 
@@ -1123,6 +1134,10 @@ void FFmpegVideoDecoder::syncPacerTelemetry()
     m_ActiveWndVideoStats.totalQueuePacingTimeUs +=
         delta(snapshot.totalQueuePacingTimeUs,
               m_LastPacerTelemetry.totalQueuePacingTimeUs);
+    m_ActiveWndVideoStats.sptpDisplayUs += delta(timing.displayUs, previous.displayUs);
+    m_ActiveWndVideoStats.sptpDisplaySamples += delta(timing.displaySamples, previous.displaySamples);
+    m_ActiveWndVideoStats.sptpEstimateUs += delta(timing.estimateUs, previous.estimateUs);
+    m_ActiveWndVideoStats.sptpEstimateSamples += delta(timing.estimateSamples, previous.estimateSamples);
     m_ActiveWndVideoStats.totalRenderingTimeUs +=
         delta(snapshot.totalRenderingTimeUs,
               m_LastPacerTelemetry.totalRenderingTimeUs);
@@ -1260,7 +1275,12 @@ void FFmpegVideoDecoder::stringifyVideoStats(VIDEO_STATS& stats, char* output, i
             (stats.totalDecodeTimeUs + stats.totalDecodeHoldTimeUs) / (stats.decodedFrames * 1000.0),
             stats.totalClientProcessingTimeUs / (stats.renderedFrames * 1000.0));
     }
-    const auto footer = PerformanceStats::formatCaptureLatency(capture, pipelineMs, detailed);
+    auto footer = PerformanceStats::formatCaptureLatency(capture, pipelineMs, detailed);
+    if (m_TrackSptp || stats.sptpDisplaySamples || stats.sptpEstimateSamples) {
+        const auto extra = PerformanceStats::formatSptpLatency(stats.sptpDisplayUs, stats.sptpDisplaySamples,
+                                                               stats.sptpEstimateUs, stats.sptpEstimateSamples);
+        if (footer.size() + extra.size() < size_t(length)) footer += extra;
+    }
     const int footerLength = static_cast<int>(footer.size());
     if (footerLength >= length) {
         stringifyVideoStatsBody(stats, output, length, detailed);
@@ -2876,17 +2896,20 @@ void FFmpegVideoDecoder::decoderThreadProc()
                     uint64_t reassembledUs = 0;
                     uint64_t decodeSubmitUs = 0;
                     uint64_t captureStartHostUs = 0;
+                    FrameIdentity captureIdentity;
                     if (m_PyroWaveActive && !m_FrameInfoQueue.isEmpty()) {
                         // The synchronous PyroWave input path adds metadata
                         // only when it inserts that input's output into the FIFO.
-                        captureStartHostUs = m_FrameInfoQueue.head().captureStartHostUs;
+                        const auto& input = m_FrameInfoQueue.head();
+                        captureStartHostUs = input.captureStartHostUs;
+                        if (m_TrackSptp) captureIdentity = {input.frameNumber, input.rtpTimestamp, true};
                     }
 #ifdef AV_CODEC_FLAG_COPY_OPAQUE
                     else if (m_VideoDecoderCtx &&
                              (m_VideoDecoderCtx->flags & AV_CODEC_FLAG_COPY_OPAQUE)) {
                         // Follow the decoded frame through reordering and
                         // decoder drops. A missing association stays missing.
-                        captureStartHostUs = FrameCaptureTimestamp::take(frame);
+                        captureStartHostUs = FrameCaptureTimestamp::take(frame, &captureIdentity);
                     }
 #endif
 
@@ -3024,6 +3047,7 @@ void FFmpegVideoDecoder::decoderThreadProc()
                                                    reassembledUs,
                                                    decodeSubmitUs);
                     pacedFrame.setCaptureStartHostUs(captureStartHostUs);
+                    pacedFrame.setCaptureIdentity(captureIdentity);
                     pacedFrame.setDecodeHoldUs(decodeHoldUs);
                     pacedFrame.setLostPackets(frameLostPackets);
 #ifdef HAVE_PYROWAVE
@@ -3292,7 +3316,8 @@ int FFmpegVideoDecoder::submitDecodeUnit(PDECODE_UNIT du)
 
 #ifdef AV_CODEC_FLAG_COPY_OPAQUE
     if (m_VideoDecoderCtx->flags & AV_CODEC_FLAG_COPY_OPAQUE) {
-        FrameCaptureTimestamp::attach(m_Pkt, du->captureStartHostUs);
+        FrameCaptureTimestamp::attach(m_Pkt, du->captureStartHostUs,
+                                      {du->frameNumber, du->rtpTimestamp, m_TrackSptp});
     }
 #endif
     err = avcodec_send_packet(m_VideoDecoderCtx, m_Pkt);

@@ -28,6 +28,7 @@
 #include "backend/networkbuffers.h"
 
 #include <Limelight.h>
+#include <CaptureClock.h>
 #include "SDL_compat.h"
 #include "utils.h"
 
@@ -2118,6 +2119,13 @@ bool Session::startConnectionAsync()
     QByteArray siAppVersion = m_Computer->appVersion.toUtf8();
 
     SERVER_INFORMATION hostInfo;
+    LiInitializeServerInformation(&hostInfo);
+#if defined(HAVE_LIBPLACEBO_VULKAN) && defined(Q_OS_LINUX)
+    // SDP negotiation precedes final renderer selection. Request every capture
+    // on hosts advertising SPTP, even if the legacy clock isn't negotiated.
+    hostInfo.sptpPort = captureTimingRequested() ? m_Computer->sptpPort : 0;
+    m_StreamConfig.frameTimingIntervalMs = hostInfo.sptpPort ? 1 : 0;
+#endif
     hostInfo.address = hostnameStr.data();
     hostInfo.serverInfoAppVersion = siAppVersion.data();
     hostInfo.serverCodecModeSupport = m_Computer->serverCodecModeSupport;

@@ -726,6 +726,7 @@ int VrrPacingWorker::run()
         presentRequest.repairPhase = supportsCadenceRepair && repairMarginUs && decision.targetUs < nowUs + repairMarginUs ?
             0 : repair.phase;
         presentRequest.captureStartHostUs = frame.captureStartHostUs();
+        presentRequest.captureIdentity = frame.captureIdentity();
         presentRequest.decoderOutputUs = frame.decoderOutputUs();
         presentRequest.latchedPresentation = decision.latchedPresentation;
         presentRequest.collectDiagnostics = m_DeepTraceEnabled;
@@ -750,6 +751,8 @@ int VrrPacingWorker::run()
             // A synthetic phase has no measured capture instant. Keep the
             // original RTP and delivery evidence for host timing diagnostics.
             frame.setCaptureStartHostUs(0);
+            frame.setCaptureIdentity({});
+            presentRequest.captureIdentity = {};
             presentRequest.captureStartHostUs = 0;
         }
         telemetry.preparationDurationUs =
@@ -1614,11 +1617,12 @@ void VrrPacingWorker::recordSubmission(
             // the HUD. Do not feed them to the controller, trace or graph.
             auto capture = feedback;
             m_Presenter->collectCaptureEstimate(capture);
-            m_Telemetry->recordCapturePresentation(capture, 0, frame.decoderOutputUs(), operationEndUs);
+            m_Telemetry->recordCapturePresentation(capture, 0, frame.decoderOutputUs(),
+                                                   operationEndUs, frame.captureIdentity());
         }
         else {
             m_Telemetry->recordCapturePresentation(feedback, frame.captureStartHostUs(),
-                                                   frame.decoderOutputUs(), operationEndUs);
+                                                   frame.decoderOutputUs(), operationEndUs, frame.captureIdentity());
         }
     }
 }

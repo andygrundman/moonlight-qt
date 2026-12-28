@@ -1,3 +1,4 @@
+#include "../../app/streaming/video/performancestats.h"
 #include "../../app/streaming/video/ffmpeg-renderers/pacer/vrr/profile.h"
 #include "../../app/streaming/video/ffmpeg-renderers/pacer/vrr/profilecodec.h"
 #include "../../app/streaming/video/ffmpeg-renderers/pacer/vrr/vrrframedroppolicy.h"
@@ -4793,8 +4794,121 @@ void runNamed(const char* name, Test test)
     std::fflush(stderr);
 }
 
+void testVulkanCaptureTiming()
+{
+    using Vrr13::PresentationTimeKind;
+    static uint32_t resets = 0;
+    static bool exact = false;
+    static bool synced = true;
+    const auto clock = [](PCLOCK_SYNC_STATS stats) {
+        stats->state = synced ? CLOCK_SYNC_STATE_SYNCED : CLOCK_SYNC_STATE_SYNCING;
+        stats->resets = resets;
+        return true;
+    };
+    const auto lookup = [](int frame, uint32_t rtp, uint64_t* us) {
+        if (frame == 11 && rtp == 0) {
+            *us = 8000;
+            return exact ? FRAME_TIMING_EXACT : FRAME_TIMING_ESTIMATED;
+        }
+        if (frame == 12 && rtp == UINT32_MAX) {
+            *us = 15000;
+            return FRAME_TIMING_EXACT;
+        }
+        return FRAME_TIMING_NONE;
+    };
+    const auto legacy = [](uint64_t, LI_CAPTURE_CLOCK_ESTIMATE* value) {
+        *value = {0, 100, 1};
+        return true;
+    };
+    CapturePresentationHistory history(legacy, false, std::make_unique<PresentTracker>(lookup, clock));
+    VrrPresentFeedback feedback{};
+    feedback.nativeBackend = VrrNativePresentationBackend::Vulkan;
+    feedback.nativeBackendValid = feedback.presented = feedback.submissionIdValid = true;
+    feedback.submissionTimeValid = true;
+    feedback.submissionId = 1;
+    feedback.submissionTimeUs = 10000;
+    history.recordFeedback(feedback, 8000, 0, 11000, 0, {11, 0, true});
+
+    // Current submission 2 reports the OS event for submission 1.
+    feedback.submissionId = 2;
+    feedback.submissionTimeUs = 18000;
+    feedback.latchSampleValid = true;
+    feedback.latchTimeKind = PresentationTimeKind::DisplayEvent;
+    feedback.latchSubmissionId = 1;
+    feedback.latchTimeUs = 17000;
+    history.recordFeedback(feedback, 15000, 0, 19000, 0, {12, UINT32_MAX, true});
+    expect(history.stats(19000).medianUs == 9000, "legacy latency still resolves independently");
+    expect(!history.sptpTotals(19000).displaySamples, "RTP extrapolation waits for exact metadata");
+    feedback.presented = false;
+    feedback.latchSampleValid = false;
+    feedback.capturePrediction = {2, 24000, 100};
+    history.recordFeedback(feedback, 0, 0, 21000);
+    expect(!history.sptpTotals(23999).estimateSamples, "future prediction waits for scanout time");
+    auto totals = history.sptpTotals(24000);
+    expect(totals.estimateSamples == 1 && totals.estimateUs == 9000 && !totals.displaySamples,
+           "a later ID can complete before the delayed exact timestamp");
+    exact = true;
+    totals = history.sptpTotals(160000);
+    expect(totals.displayUs == 9000 && totals.displaySamples == 1 && totals.estimateSamples == 1,
+           "late exact capture is paired by ID and counted once");
+    expect(PerformanceStats::formatSptpLatency(9000, 1, 14000, 2) ==
+           "SPTP capture to OS display: 9.00 ms avg (1 frame)\n"
+           "SPTP capture to display (Gamescope est.): 7.00 ms avg (2 frames)\n",
+           "display events and estimates use separate denominators");
+
+    // Buffered callbacks can arrive after a reset. Reject old epochs and
+    // feedback from other renderers even if the ID is otherwise plausible.
+    const auto oldEpoch = history.epoch();
+    history.reset();
+    feedback.presented = feedback.latchSampleValid = true;
+    feedback.submissionId = feedback.latchSubmissionId = 3;
+    feedback.submissionTimeUs = 20000;
+    feedback.latchTimeUs = 21000;
+    history.recordFeedback(feedback, 0, 0, 22000, oldEpoch, {11, 0, true});
+    feedback.nativeBackend = VrrNativePresentationBackend::Metal;
+    history.recordFeedback(feedback, 0, 0, 22000, history.epoch(), {11, 0, true});
+    expect(history.sptpTotals(23000).displaySamples == 1, "only current Vulkan feedback is accepted");
+
+    PresentTracker tracker(lookup, clock);
+    const FrameIdentity frame{11, 0, true};
+    tracker.trackPresent(1, frame, 10000);
+    tracker.processPending(12000, 1);
+    tracker.notifyDisplayed(1, 13000, false);
+    tracker.trackPresent(2, frame, 11000);
+    tracker.notifyDisplayed(2, 10000, false);
+    tracker.trackPresent(3, {}, 12000);
+    tracker.notifyDisplayed(3, 13000, false);
+    tracker.trackPresent(4, {12, UINT32_MAX, true}, 13000);
+    tracker.notifyDisplayed(4, 16000, false);
+    tracker.processPending(17000);
+    expect(!tracker.totals().displaySamples, "reject discarded, invalid and impossible frame times");
+    tracker.trackPresent(5, frame, 18000);
+    tracker.notifyDisplayed(5, 19000, false);
+    synced = false;
+    tracker.processPending(20000);
+    synced = true;
+    ++resets;
+    tracker.processPending(21000);
+    tracker.processPending(22000);
+    expect(!tracker.totals().displaySamples, "a clock reset invalidates unresolved frames");
+    tracker.trackPresent(6, frame, 23000);
+    tracker.notifyDisplayed(6, 24000, false);
+    tracker.processPending(1023001);
+    expect(!tracker.totals().displaySamples, "expired feedback is never counted");
+    tracker.trackPresent(7, frame, 25000);
+    tracker.trackPresent(519, frame, 26000);
+    tracker.notifyDisplayed(7, 29000, false);
+    tracker.notifyDisplayed(519, 30000, false);
+    tracker.processPending(31000);
+    tracker.notifyDisplayed(519, 30000, false);
+    tracker.processPending(32000);
+    expect(tracker.totals().displaySamples == 1 && tracker.totals().displayUs == 22000,
+           "ring reuse and duplicate events cannot misattribute a display");
+}
+
 int main()
 {
+    runNamed("testVulkanCaptureTiming()", testVulkanCaptureTiming);
     runNamed("testReceiveDeadlineMath()", [&] { testReceiveDeadlineMath(); });
     Vrr13::ReadinessWindow averageWindow;
     averageWindow.record(1000000, 500, false);

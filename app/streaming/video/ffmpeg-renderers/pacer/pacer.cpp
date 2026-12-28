@@ -39,6 +39,7 @@ public:
         cancelled.cancelled = true;
         if (m_Stopping || m_FrameEpoch != m_Epoch || !m_Frame) return cancelled;
         m_CaptureStartUs = request.captureStartHostUs;
+        m_Identity = request.captureIdentity;
         m_DecoderOutputUs = request.decoderOutputUs;
         if (!m_MainThread) {
             lock.unlock();
@@ -84,9 +85,9 @@ private:
         const auto history = m_Telemetry.captureHistory();
         if (auto capture = history.lock()) {
             observer = [history, epoch = capture->epoch(), hostUs = m_CaptureStartUs,
-                        outputUs = m_DecoderOutputUs](const VrrPresentFeedback& feedback) {
+                        outputUs = m_DecoderOutputUs, identity = m_Identity](const VrrPresentFeedback& feedback) {
                 if (auto active = history.lock()) {
-                    active->recordFeedback(feedback, hostUs, outputUs, LiGetMicroseconds(), epoch);
+                    active->recordFeedback(feedback, hostUs, outputUs, LiGetMicroseconds(), epoch, identity);
                 }
             };
         }
@@ -114,16 +115,18 @@ private:
     const bool m_Synchronized;
     QMutex m_Lock;
     QWaitCondition m_Done;
+    FrameIdentity m_Identity;
     uint64_t m_Epoch = 0, m_FrameEpoch = 0, m_CaptureStartUs = 0, m_DecoderOutputUs = 0;
     bool m_Stopping = false, m_Pending = false;
     AVFrame* m_Frame = nullptr;
     VrrPresentFeedback m_Result;
 };
 
-Pacer::Pacer(IFFmpegRenderer* renderer) :
+Pacer::Pacer(IFFmpegRenderer* renderer, bool trackSptp) :
     m_Renderer(renderer),
     m_Telemetry(captureTimingRequested() ? LiGetCaptureClockEstimate : nullptr,
-                !LiIsCaptureTimingEnabled()) {}
+                !LiIsCaptureTimingEnabled(),
+                trackSptp ? std::make_unique<PresentTracker>(LiGetFrameCaptureTimeUs, LiGetClockSyncStats) : nullptr) {}
 
 Pacer::~Pacer() { shutdown(); }
 
@@ -136,7 +139,10 @@ void Pacer::shutdown()
 
 PacerTelemetrySnapshot Pacer::telemetrySnapshot() const
 {
-    return m_Telemetry.snapshot();
+    auto result = m_Telemetry.snapshot();
+    if (auto history = m_Telemetry.captureHistory().lock())
+        result.sptp = history->sptpTotals(LiGetMicroseconds());
+    return result;
 }
 
 CaptureLatencyStats Pacer::captureLatencyStats() const

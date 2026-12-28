@@ -5,6 +5,7 @@
 
 #include "../../../../../settings/vrrtimingoptions.h"
 
+#include "../../../frameidentity.h"
 #include <algorithm>
 #include <cstdint>
 #include <memory>
@@ -188,6 +189,8 @@ public:
         m_DecodeSubmitUs = decodeSubmitUs;
     }
 
+    void setCaptureIdentity(FrameIdentity frame) { m_CaptureIdentity = frame; }
+    FrameIdentity captureIdentity() const { return m_CaptureIdentity; }
     void setCaptureStartHostUs(uint64_t startUs) { m_CaptureStartHostUs = startUs; }
     uint64_t captureStartHostUs() const { return m_CaptureStartHostUs; }
 
@@ -269,6 +272,7 @@ private:
     uint64_t m_DecodeCompleteUs = 0;
     uint64_t m_DecodeSyncWaitUs = 0;
     uint64_t m_ReceiveUs = 0;
+    FrameIdentity m_CaptureIdentity;
     uint64_t m_CaptureStartHostUs = 0;
     uint64_t m_ReassembledUs = 0;
     uint64_t m_DecodeSubmitUs = 0;

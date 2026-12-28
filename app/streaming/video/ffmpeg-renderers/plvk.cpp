@@ -3175,7 +3175,10 @@ void PlVkRenderer::renderFrameWithCaptureTiming(AVFrame *frame, const CapturePre
         capture.submissionId = ++m_PresentationId;
 #ifdef HAS_WAYLAND
         if (m_PresentationFeedback) {
-            if (m_CaptureOutputChanged.exchange(false)) m_PresentationFeedback->clear();
+            if (m_CaptureOutputChanged.exchange(false)) {
+                m_PresentationFeedback->clear();
+                capture.captureTimingDiscontinuity = true;
+            }
             m_PresentationFeedback->request(capture.submissionId, false);
         }
 #endif
