@@ -230,6 +230,15 @@ public:
             event.refreshObservedUs = observedUs;
         }
         else if (feedback.nativeBackend == VrrNativePresentationBackend::Vulkan &&
+                !feedback.captureTimingDiscontinuity && !feedback.captureDisplayIsNested &&
+                feedback.capturePixelOut.timeUs && feedback.capturePixelOut.timeUs <= observedUs) {
+            event.displayValid = true;
+            event.displayId = feedback.capturePixelOut.submissionId;
+            event.displayUs = feedback.capturePixelOut.timeUs;
+            kind = PresentationTimeKind::DisplayEvent;
+            uncertaintyUs = feedback.capturePixelOut.uncertaintyUs;
+        }
+        else if (feedback.nativeBackend == VrrNativePresentationBackend::Vulkan &&
                 !usable && !feedback.captureTimingDiscontinuity && feedback.capturePrediction.timeUs) {
             // Keep early Gamescope reports out of the scheduler and graph.
             const auto& prediction = feedback.capturePrediction;

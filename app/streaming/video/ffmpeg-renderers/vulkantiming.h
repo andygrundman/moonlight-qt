@@ -26,11 +26,13 @@ public:
     void reset();
     const Statistics& statistics() const { return m_Statistics; }
 #ifdef VK_EXT_present_timing
-    static bool supportsScheduling(PFN_vkGetInstanceProcAddr, VkInstance,
-                                   VkPhysicalDevice, VkSurfaceKHR);
+    enum class Mode { Scheduled, ObserveOnly };
+    static bool supportsPresentTiming(PFN_vkGetInstanceProcAddr, VkInstance,
+                                   VkPhysicalDevice, VkSurfaceKHR, Mode mode = Mode::Scheduled);
+    bool initializeObserver(VkDevice device);
     bool initializeScheduled(VkDevice device, bool waylandFramePacing = false,
                              bool gamescopePrediction = false);
-    bool scheduled() const { return m_GetScheduledTimings != nullptr; }
+    bool scheduled() const { return m_GetScheduledTimings && !m_ObserveOnly; }
     bool swapchainTimed() const { return m_Swapchain != VK_NULL_HANDLE && m_TimingConfigured; }
     bool slotAvailable(uint64_t paintedId = 0);
     void collectScheduledEstimate(VrrPresentFeedback& feedback);
@@ -54,7 +56,7 @@ private:
         VkDevice, VkSwapchainKHR, const VkAllocationCallbacks*);
     bool configureSwapchain(VkSwapchainKHR);
     bool canSubmitScheduled() const;
-    static constexpr uint32_t kWaylandTimingCapacity = 3;
+    static constexpr uint32_t kTimingCapacity = 3;
     VkResult presentScheduled(PFN_vkQueuePresentKHR, VkQueue, const VkPresentInfoKHR*,
                               uint64_t id);
     PFN_vkSetSwapchainPresentTimingQueueSizeEXT m_SetTimingQueueSize = nullptr;
@@ -69,6 +71,8 @@ private:
     ScheduledEstimate m_ScheduledEstimate{};
     uint64_t m_TimeDomainsCounter = 0;
     uint64_t m_EstimateAfterToken = 0;
+    bool m_ObserveOnly = false;
+    Completed correlatePixelOut(const ScheduledEstimate& report);
     bool m_GamescopePrediction = false;
     struct ScheduledPresent { uint64_t token, id, submitted; };
     std::deque<ScheduledPresent> m_ScheduledPresents;

@@ -298,7 +298,7 @@ PlVkRenderer::~PlVkRenderer()
 #if defined(HAS_WAYLAND) && defined(Q_OS_LINUX)
     m_GamescopeRepaint.reset();
 #endif
-#ifdef Q_OS_LINUX
+#if defined(Q_OS_LINUX) || defined(Q_OS_WIN)
     if (m_VulkanTiming && m_VulkanTiming->statistics().submissions) {
         const auto& stats = m_VulkanTiming->statistics();
         SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
@@ -567,6 +567,7 @@ bool PlVkRenderer::tryInitializeDevice(VkPhysicalDevice device, VkPhysicalDevice
     if (m_HwDeviceType == AV_HWDEVICE_TYPE_VULKAN)
         av_free((void*)vkParams.opt_extensions);
 #endif
+#if defined(Q_OS_LINUX) || defined(Q_OS_WIN)
 #ifdef Q_OS_LINUX
     const char* videoDriver = SDL_GetCurrentVideoDriver();
     const bool gamescopeWsi = isGamescopeWsiPresentation(videoDriver);
@@ -581,18 +582,29 @@ bool PlVkRenderer::tryInitializeDevice(VkPhysicalDevice device, VkPhysicalDevice
         (isWaylandPresentation(videoDriver) || (gamescopeWsi && videoDriver &&
                                                !strcmp(videoDriver, "x11"))) &&
         !SDL_GetWindowData(m_Window, "moonlight.vulkan-scheduled-failed");
-    const bool schedulingSupported = schedulingRequested &&
+    const bool usePresentTiming = schedulingRequested &&
         (decoderParams->enableVsync ||
          (!isPresentModeSupportedByPhysicalDevice(device, VK_PRESENT_MODE_IMMEDIATE_KHR) &&
           !isPresentModeSupportedByPhysicalDevice(device, VK_PRESENT_MODE_FIFO_RELAXED_KHR))) &&
         isExtensionSupportedByPhysicalDevice(device, VK_EXT_PRESENT_TIMING_EXTENSION_NAME) &&
-        VulkanTiming::supportsScheduling(vkParams.get_proc_addr, vkParams.instance, device, m_VkSurface) &&
+        VulkanTiming::supportsPresentTiming(vkParams.get_proc_addr, vkParams.instance, device, m_VkSurface) &&
         isPresentModeSupportedByPhysicalDevice(device, VK_PRESENT_MODE_FIFO_KHR);
+#endif
+#else
+    constexpr bool gamescopeTiming = false;
+    const bool observe = !decoderParams->testOnly && Session::get() && Session::get()->frameTimingRequested();
+#ifdef VK_EXT_present_timing
+    const bool usePresentTiming = observe && probeWindowsTiming(device, *deviceProps);
+#else
+    if (observe) SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "Vulkan SPTP: build lacks EXT_present_timing headers");
+#endif
+#endif
+#ifdef VK_EXT_present_timing
     VkPhysicalDevicePresentTimingFeaturesEXT timingFeatures{};
     VkPhysicalDevicePresentId2FeaturesKHR presentIdFeatures{};
     VkPhysicalDeviceFeatures2 features{};
     const size_t normalExtensionCount = optionalExtensions.size();
-    if (schedulingSupported) {
+    if (usePresentTiming) {
         for (const char* name : {VK_EXT_PRESENT_TIMING_EXTENSION_NAME,
                                 VK_KHR_PRESENT_ID_2_EXTENSION_NAME,
                                 VK_KHR_CALIBRATED_TIMESTAMPS_EXTENSION_NAME}) {
@@ -601,7 +613,7 @@ bool PlVkRenderer::tryInitializeDevice(VkPhysicalDevice device, VkPhysicalDevice
                 optionalExtensions.push_back(name);
         }
     }
-    if (schedulingSupported || gamescopeTiming)
+    if (usePresentTiming || gamescopeTiming)
 #else
     if (gamescopeTiming)
 #endif
@@ -616,14 +628,16 @@ bool PlVkRenderer::tryInitializeDevice(VkPhysicalDevice device, VkPhysicalDevice
     }
 #endif
 
-#if defined(Q_OS_LINUX) && defined(VK_EXT_present_timing)
+#if (defined(Q_OS_LINUX) || defined(Q_OS_WIN)) && defined(VK_EXT_present_timing)
     const auto* normalFeatures = vkParams.features;
-    if (schedulingSupported) {
+    if (usePresentTiming) {
         if (vkParams.features) features = *vkParams.features;
         features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
         timingFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_TIMING_FEATURES_EXT;
         timingFeatures.presentTiming = VK_TRUE;
+#ifdef Q_OS_LINUX
         timingFeatures.presentAtAbsoluteTime = VK_TRUE;
+#endif
         timingFeatures.pNext = features.pNext;
         presentIdFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_ID_2_FEATURES_KHR;
         presentIdFeatures.presentId2 = VK_TRUE;
@@ -638,10 +652,10 @@ bool PlVkRenderer::tryInitializeDevice(VkPhysicalDevice device, VkPhysicalDevice
         DrmMasterLocker locker;
 
         m_Vulkan = pl_vulkan_create(m_Log, &vkParams);
-#if defined(Q_OS_LINUX) && defined(VK_EXT_present_timing)
-        if (!m_Vulkan && schedulingSupported) {
+#if (defined(Q_OS_LINUX) || defined(Q_OS_WIN)) && defined(VK_EXT_present_timing)
+        if (!m_Vulkan && usePresentTiming) {
             SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                        "Vulkan VRR: retrying device creation without scheduled presentation");
+                        "Vulkan: retrying device creation without present timing");
             vkParams.features = normalFeatures;
             vkParams.num_opt_extensions = int(normalExtensionCount);
             m_Vulkan = pl_vulkan_create(m_Log, &vkParams);
@@ -669,14 +683,14 @@ bool PlVkRenderer::tryInitializeDevice(VkPhysicalDevice device, VkPhysicalDevice
     }
 #endif
 
-#ifdef Q_OS_LINUX
+#if defined(Q_OS_LINUX) || defined(Q_OS_WIN)
     const auto deviceExtensionEnabled = [this](const char* name) {
         for (int i = 0; i < m_Vulkan->num_extensions; ++i)
             if (!SDL_strcmp(m_Vulkan->extensions[i], name)) return true;
         return false;
     };
 #ifdef VK_EXT_present_timing
-    if (schedulingSupported && deviceExtensionEnabled(VK_EXT_PRESENT_TIMING_EXTENSION_NAME) &&
+    if (usePresentTiming && deviceExtensionEnabled(VK_EXT_PRESENT_TIMING_EXTENSION_NAME) &&
             deviceExtensionEnabled(VK_KHR_PRESENT_ID_2_EXTENSION_NAME) &&
             deviceExtensionEnabled(VK_KHR_CALIBRATED_TIMESTAMPS_EXTENSION_NAME)) {
         bool timed = false;
@@ -687,22 +701,32 @@ bool PlVkRenderer::tryInitializeDevice(VkPhysicalDevice device, VkPhysicalDevice
                 continue;
             if (p->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_TIMING_FEATURES_EXT) {
                 const auto& enabled = *reinterpret_cast<const VkPhysicalDevicePresentTimingFeaturesEXT*>(p);
-                timed = enabled.presentTiming && enabled.presentAtAbsoluteTime;
+                timed = enabled.presentTiming && (!timingFeatures.presentAtAbsoluteTime || enabled.presentAtAbsoluteTime);
             }
             if (p->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_ID_2_FEATURES_KHR)
                 id = reinterpret_cast<const VkPhysicalDevicePresentId2FeaturesKHR*>(p)->presentId2;
         }
         auto timing = std::make_unique<VulkanTiming>();
+#ifdef Q_OS_WIN
+        if (timed && id && timing->initializeObserver(m_Vulkan->device))
+#else
         if (timed && id && timing->initializeScheduled(m_Vulkan->device,
                 isWaylandPresentation(videoDriver), captureTimingRequested() &&
                     gamescopeWsi && videoDriver && !strcmp(videoDriver, "x11")))
+#endif
             m_VulkanTiming = std::move(timing);
     }
+#ifdef Q_OS_WIN
+    if (observe) SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "Vulkan SPTP: first-pixel-out observer %s",
+                             m_VulkanTiming ? "enabled" : "unavailable");
+#else
     if (schedulingRequested && !m_VulkanTiming) {
         SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                     "Vulkan VRR: absolute present timing unavailable for this surface or device");
     }
 #endif
+#endif
+#ifdef Q_OS_LINUX
     if (!m_VulkanTiming && gamescopeTiming) {
         auto timing = std::make_unique<VulkanTiming>();
         if (deviceExtensionEnabled(VK_GOOGLE_DISPLAY_TIMING_EXTENSION_NAME) &&
@@ -713,12 +737,49 @@ bool PlVkRenderer::tryInitializeDevice(VkPhysicalDevice device, VkPhysicalDevice
         }
     }
 #endif
+#endif
 
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                 "Vulkan rendering device chosen: %s",
                 deviceProps->deviceName);
     return true;
 }
+
+#if defined(Q_OS_WIN) && defined(VK_EXT_present_timing)
+bool PlVkRenderer::probeWindowsTiming(VkPhysicalDevice device, const VkPhysicalDeviceProperties& props)
+{
+    uint32_t count = 0;
+    if (fn_vkEnumerateDeviceExtensionProperties(device, nullptr, &count, nullptr) != VK_SUCCESS || !count)
+        return false;
+    std::vector<VkExtensionProperties> extensions(count);
+    if (fn_vkEnumerateDeviceExtensionProperties(device, nullptr, &count, extensions.data()) != VK_SUCCESS)
+        count = 0;
+    const auto revision = [&](const char* name) -> uint32_t {
+        for (uint32_t i = 0; i < count; ++i)
+            if (!strcmp(name, extensions[i].extensionName)) return extensions[i].specVersion;
+        return 0;
+    };
+    bool surfaceQuery = false;
+    for (int i = 0; i < m_PlVkInstance->num_extensions; ++i)
+        if (!strcmp(m_PlVkInstance->extensions[i], VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME))
+            surfaceQuery = true;
+    // Require the published revision of the timing API.
+    const auto timingRevision = revision(VK_EXT_PRESENT_TIMING_EXTENSION_NAME);
+    const bool usePresentTiming = surfaceQuery && timingRevision >= 3 &&
+        revision(VK_KHR_PRESENT_ID_2_EXTENSION_NAME) && revision(VK_KHR_CALIBRATED_TIMESTAMPS_EXTENSION_NAME) &&
+        VulkanTiming::supportsPresentTiming(m_PlVkInstance->get_proc_addr, m_PlVkInstance->instance,
+                                            device, m_VkSurface, VulkanTiming::Mode::ObserveOnly);
+    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                "Vulkan SPTP: %s driver=0x%x EXT_present_timing=%u KHR_present_id=%u "
+                "wait=%u id2=%u wait2=%u GOOGLE_display_timing=%u calibrated=%u pixel_out=%d",
+                props.deviceName, props.driverVersion, timingRevision,
+                revision("VK_KHR_present_id"), revision("VK_KHR_present_wait"),
+                revision("VK_KHR_present_id2"), revision("VK_KHR_present_wait2"),
+                revision("VK_GOOGLE_display_timing"), revision("VK_KHR_calibrated_timestamps"),
+                usePresentTiming);
+    return usePresentTiming;
+}
+#endif
 
 bool PlVkRenderer::isExtensionSupportedByPhysicalDevice(VkPhysicalDevice device, const char *extensionName)
 {
@@ -796,10 +857,15 @@ bool PlVkRenderer::initialize(PDECODER_PARAMETERS params)
     vkInstParams.get_proc_addr = (PFN_vkGetInstanceProcAddr)SDL_Vulkan_GetVkGetInstanceProcAddr();
     vkInstParams.extensions = instanceExtensions.data();
     vkInstParams.num_extensions = (int)instanceExtensions.size();
-#if defined(Q_OS_LINUX) && defined(VK_EXT_present_timing)
+#if (defined(Q_OS_LINUX) || defined(Q_OS_WIN)) && defined(VK_EXT_present_timing)
     const char* timingInstanceExtension = VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME;
-    if (plVkRequestsScheduledPresentation(params->enableVrr, params->ultraLowLatencyVrr, params->testOnly,
-            qgetenv("MOONLIGHT_VRR_VULKAN_SCHEDULED") == "1") &&
+#ifdef Q_OS_WIN
+    const bool needTiming = !params->testOnly && Session::get() && Session::get()->frameTimingRequested();
+#else
+    const bool needTiming = plVkRequestsScheduledPresentation(params->enableVrr, params->ultraLowLatencyVrr,
+        params->testOnly, qgetenv("MOONLIGHT_VRR_VULKAN_SCHEDULED") == "1");
+#endif
+    if (needTiming &&
         std::none_of(instanceExtensions.begin(), instanceExtensions.end(), [](const char* name) {
             return !strcmp(name, VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME);
         })) {
@@ -1206,7 +1272,7 @@ void PlVkRenderer::selectPresentationMode(PDECODER_PARAMETERS params)
 
 bool PlVkRenderer::createSwapchain(int depth)
 {
-#ifdef Q_OS_LINUX
+#if defined(Q_OS_LINUX) || defined(Q_OS_WIN)
     if (m_VulkanTiming) m_VulkanTiming->reset();
 #endif
 #ifdef HAS_WAYLAND
@@ -2904,7 +2970,7 @@ VrrPresentFeedback PlVkRenderer::cancelFrame()
 
 void PlVkRenderer::setSuspended(bool suspended)
 {
-#ifdef Q_OS_LINUX
+#if defined(Q_OS_LINUX) || defined(Q_OS_WIN)
     if (m_VulkanTiming) m_VulkanTiming->reset();
 #endif
 #ifdef HAS_WAYLAND
@@ -3173,6 +3239,12 @@ void PlVkRenderer::renderFrameWithCaptureTiming(AVFrame *frame, const CapturePre
         capture.nativeBackend = VrrNativePresentationBackend::Vulkan;
         capture.submissionIdValid = true;
         capture.submissionId = ++m_PresentationId;
+#ifdef Q_OS_WIN
+        if (m_VulkanTiming && m_CaptureOutputChanged.exchange(false)) {
+            m_VulkanTiming->reset();
+            capture.captureTimingDiscontinuity = true;
+        }
+#endif
 #ifdef HAS_WAYLAND
         if (m_PresentationFeedback) {
             if (m_CaptureOutputChanged.exchange(false)) {
@@ -3182,7 +3254,7 @@ void PlVkRenderer::renderFrameWithCaptureTiming(AVFrame *frame, const CapturePre
             m_PresentationFeedback->request(capture.submissionId, false);
         }
 #endif
-#ifdef Q_OS_LINUX
+#if defined(Q_OS_LINUX) || defined(Q_OS_WIN)
         if (m_VulkanTiming) m_VulkanTiming->begin(capture.submissionId, 0);
 #endif
     }
@@ -3191,8 +3263,16 @@ void PlVkRenderer::renderFrameWithCaptureTiming(AVFrame *frame, const CapturePre
     if (capture.submissionIdValid) {
         capture.presented = capture.submissionTimeValid = submitted;
         capture.captureFifo = m_VkPresentMode == VK_PRESENT_MODE_FIFO_KHR;
-#ifdef Q_OS_LINUX
-        if (m_VulkanTiming) m_VulkanTiming->finish(capture);
+#if defined(Q_OS_LINUX) || defined(Q_OS_WIN)
+        if (m_VulkanTiming) {
+            m_VulkanTiming->finish(capture);
+#ifdef Q_OS_WIN
+            if (capture.capturePixelOut.timeUs && !m_LoggedPresentationFeedback) {
+                SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "Vulkan SPTP: received matched first-pixel-out timestamp");
+                m_LoggedPresentationFeedback = true;
+            }
+#endif
+        }
 #endif
 #ifdef HAS_WAYLAND
         if (m_PresentationFeedback) {
@@ -3407,7 +3487,7 @@ bool PlVkRenderer::notifyWindowChanged(PWINDOW_STATE_CHANGE_INFO info)
         // and balances any acquired frame before resizing on its next prepare.
         m_VrrWindowChangePending.store(true);
     }
-#ifdef HAS_WAYLAND
+#if defined(HAS_WAYLAND) || defined(Q_OS_WIN)
     if (info->stateChangeFlags & (WINDOW_STATE_CHANGE_SIZE | WINDOW_STATE_CHANGE_DISPLAY |
                                   WINDOW_STATE_CHANGE_SUSPENDED | WINDOW_STATE_CHANGE_RESTORED)) {
         m_CaptureOutputChanged.store(true);

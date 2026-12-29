@@ -238,6 +238,10 @@ struct VrrPresentFeedback {
     struct CapturePrediction {
         uint64_t submissionId = 0, timeUs = 0, uncertaintyUs = 0;
     } capturePrediction;
+    // Driver-reported first pixel out, in the client clock. HUD only.
+    struct {
+        uint64_t submissionId = 0, timeUs = 0, uncertaintyUs = 0;
+    } capturePixelOut;
     bool captureFifo = false;
     bool captureLayerReady = false;
     uint64_t captureNextRefreshUs = 0;

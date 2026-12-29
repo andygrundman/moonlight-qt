@@ -20,7 +20,7 @@
 #include <QMutex>
 #include <QWaitCondition>
 
-#ifdef Q_OS_LINUX
+#if defined(Q_OS_LINUX) || defined(Q_OS_WIN)
 #include "vulkantiming.h"
 #endif
 
@@ -69,8 +69,11 @@ public:
     virtual bool prepareDecoderContext(AVCodecContext* context, AVDictionary** options) override;
     virtual void renderFrame(AVFrame* frame) override;
     void renderFrameWithCaptureTiming(AVFrame* frame, const CapturePresentObserver& observer) override;
-#ifdef Q_OS_LINUX
+#if defined(Q_OS_LINUX) || defined(Q_OS_WIN)
     VrrNativePresentationBackend sptpBackend() const override {
+#ifdef Q_OS_WIN
+        if (!m_VulkanTiming) return VrrNativePresentationBackend::Unknown;
+#endif
         return VrrNativePresentationBackend::Vulkan;
     }
 #endif
@@ -136,6 +139,8 @@ public:
 private:
 #ifdef HAS_WAYLAND
     void pollWaylandPresentation(VrrPresentFeedback& feedback);
+#endif
+#if defined(HAS_WAYLAND) || defined(Q_OS_WIN)
     std::atomic<bool> m_CaptureOutputChanged{false};
 #endif
     static void lockQueue(AVHWDeviceContext *dev_ctx, uint32_t queue_family, uint32_t index);
@@ -179,6 +184,9 @@ private:
     bool chooseVulkanDevice(PDECODER_PARAMETERS params, bool hdrOutputRequired);
     bool tryInitializeDevice(VkPhysicalDevice device, VkPhysicalDeviceProperties* deviceProps,
                              PDECODER_PARAMETERS decoderParams, bool hdrOutputRequired);
+#if defined(Q_OS_WIN) && defined(VK_EXT_present_timing)
+    bool probeWindowsTiming(VkPhysicalDevice device, const VkPhysicalDeviceProperties& props);
+#endif
     bool isExtensionSupportedByPhysicalDevice(VkPhysicalDevice device, const char* extensionName);
     bool isPresentModeSupportedByPhysicalDevice(VkPhysicalDevice device, VkPresentModeKHR presentMode);
     bool isColorSpaceSupportedByPhysicalDevice(VkPhysicalDevice device, VkColorSpaceKHR colorSpace);
@@ -325,7 +333,7 @@ private:
     VrrPresentFeedback m_VrrGpuReadyFeedback;
     uint64_t m_PresentationId = 0;
     bool m_LoggedPresentationFeedback = false;
-#ifdef Q_OS_LINUX
+#if defined(Q_OS_LINUX) || defined(Q_OS_WIN)
     std::unique_ptr<VulkanTiming> m_VulkanTiming;
 #endif
 #ifdef HAS_WAYLAND

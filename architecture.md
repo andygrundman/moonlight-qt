@@ -15,7 +15,8 @@ presents at the buffered source deadline. The VRR setting also selects the
 below-refresh maximum FPS preset. Ultra Low Latency requests a qualified native
 presenter independently. The original latency HUD sections reflect the M6 changes on
 top of `61cff94a`. The DXGI SPTP integration extends the Vulkan and D3D11
-Composition comparison in `cba233b8` with common-c `8686ec1b`.
+Composition comparison in `cba233b8` with common-c `8686ec1b`. Windows Vulkan
+observation builds on the DXGI integration in `c09c1de2`.
 The original Valve Steam Link SLVideo decoder owns its own external presentation.
 The opt-in Windows Composition gap refresh uses first-packet RTP timing and
 verified independent-flip feedback as described in section 10.4.
@@ -156,8 +157,9 @@ Unless capture timing is disabled, a nonzero port enables SPTP and requests
 every frame's capture timestamp (`frameTimingIntervalMs = 1`). This negotiation
 precedes final renderer selection. After any startup fallback, the pacer enables
 [PresentTracker](app/streaming/video/ffmpeg-renderers/pacer/presenttracker.h)
-only for Linux Vulkan or Windows D3D11 (Composition or DXGI). It accepts
-feedback only from the selected presenter. Windows Vulkan has no SPTP row.
+for Linux Vulkan, Windows D3D11 (Composition or DXGI), or Windows Vulkan
+when its pixel-out observer initialized. It accepts feedback only from
+the selected presenter.
 This path works independently of the legacy capture header and clock.
 Common-c converts the host's monotonic nanoseconds to client microseconds
 using its SPTP offset and drift estimate. Frame timing packets arrive separately
@@ -2084,6 +2086,31 @@ enter the HUD after warmup. Predictions ahead of the poll are counted only
 after their timestamps pass. These paths also support the local
 decoder-to-display span without host capture timestamps. The timing graph
 and display interval score accept measured events only.
+
+Windows Vulkan uses the buffered presenter. For sessions requesting frame
+timing, [plvk.cpp](app/streaming/video/ffmpeg-renderers/plvk.cpp) logs
+`Vulkan SPTP` with the selected adapter, driver and extension revisions.
+It requires `VK_EXT_present_timing` revision 3 or later, `VK_KHR_present_id2`,
+`VK_KHR_calibrated_timestamps`, enabled timing and ID features and surface
+support for IDs and first-pixel-out queries. The Windows build uses the
+vendored Khronos headers. The existing Intel Vulkan Video selection guard
+and Windows VRR fallback remain in effect.
+
+[VulkanTiming](app/streaming/video/ffmpeg-renderers/vulkantiming.cpp) requests
+first pixel out with a zero target and leaves the selected present mode alone.
+Full timing queues and existing timing or ID chains pass through untagged.
+After submission the observer polls up to three outstanding queries. A completed
+nonzero timestamp must match an accepted present ID, stage and clock domain.
+It correlates the swapchain's stage-local nanoseconds with `LiGetMicroseconds()`
+using `vkGetCalibratedTimestampsKHR`. It rejects future and pre-submit times,
+reports over 100 ms old, submit-to-output times over 100 ms and correlation
+uncertainty above 500 µs. A domain change invalidates outstanding samples
+and triggers a fresh domain query after draining. Both capture rows can use
+the same driver-reported output event. This marks data leaving the presentation
+engine for display hardware. Panel response is outside the measurement.
+The first matched timestamp is logged separately from device support.
+Without valid reports the SPTP row stays absent. Neither present waits nor
+CPU submission times stand in for display events.
 
 Both buffered and adaptive Vulkan use the existing presentation history lock
 to correlate accepted submission IDs with later reports. The SPTP tracker

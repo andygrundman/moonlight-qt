@@ -5062,6 +5062,24 @@ void testVulkanCaptureTiming()
     history.recordFeedback(feedback, 0, 0, 22000, history.epoch(), {11, 0, true});
     expect(history.sptpTotals(23000).displaySamples == 1, "only current Vulkan feedback is accepted");
 
+    CapturePresentationHistory windowsVulkan(legacy);
+    windowsVulkan.enableSptp(VrrNativePresentationBackend::Vulkan, lookup, clock);
+    feedback = {};
+    feedback.nativeBackend = VrrNativePresentationBackend::Vulkan;
+    feedback.nativeBackendValid = feedback.presented = feedback.submissionIdValid = true;
+    feedback.submissionTimeValid = true;
+    feedback.submissionId = 40;
+    feedback.submissionTimeUs = 10000;
+    windowsVulkan.recordFeedback(feedback, 8000, 0, 11000, 0, {11, 0, true});
+    feedback.presented = feedback.submissionIdValid = false;
+    feedback.capturePixelOut = {40, 17000, 50};
+    windowsVulkan.recordFeedback(feedback, 0, 0, 16000);
+    expect(!windowsVulkan.sptpTotals(18000).displaySamples, "future pixel-out is never a prediction");
+    windowsVulkan.recordFeedback(feedback, 0, 0, 19000);
+    const auto pixel = windowsVulkan.sptpTotals(19000);
+    expect(pixel.displaySamples == 1 && pixel.displayUs == 9000 && !pixel.estimateSamples &&
+           windowsVulkan.stats(19000).medianUs == 9000, "both capture clocks use the same Vulkan pixel-out");
+
     PresentTracker tracker(lookup, clock);
     const FrameIdentity frame{11, 0, true};
     tracker.trackPresent(1, frame, 10000);

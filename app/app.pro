@@ -460,6 +460,12 @@ libplacebo {
         # Granite builds against its own Vulkan headers in the PyroWave
         # subproject. Use the package's libplacebo headers only here.
         !isEmpty(MOONLIGHT_VULKAN_INCLUDE): INCLUDEPATH += $$MOONLIGHT_VULKAN_INCLUDE
+    }
+    win32 {
+        # Use the vendored Khronos headers (1.4.363) even with older Windows dependencies.
+        INCLUDEPATH = $$PWD/../pyrowave/pyrowave/Granite/third_party/khronos/vulkan-headers/include $$INCLUDEPATH
+    }
+    linux|win32 {
         SOURCES += streaming/video/ffmpeg-renderers/vulkantiming.cpp
         HEADERS += streaming/video/ffmpeg-renderers/vulkantiming.h
     }

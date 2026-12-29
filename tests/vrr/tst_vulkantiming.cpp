@@ -42,7 +42,7 @@ uint32_t nativeCapacity = 1;
 VKAPI_ATTR VkResult VKAPI_CALL createSwapchain(VkDevice, const VkSwapchainCreateInfoKHR* info,
         const VkAllocationCallbacks*, VkSwapchainKHR* out)
 {
-    assert(info->presentMode == VK_PRESENT_MODE_FIFO_KHR);
+    assert(info->presentMode == VK_PRESENT_MODE_FIFO_KHR || info->presentMode == VK_PRESENT_MODE_IMMEDIATE_KHR);
     assert(info->flags & VK_SWAPCHAIN_CREATE_PRESENT_TIMING_BIT_EXT);
     assert(info->flags & VK_SWAPCHAIN_CREATE_PRESENT_ID_2_BIT_KHR);
     *out = swapchain;
@@ -60,6 +60,8 @@ VKAPI_ATTR VkResult VKAPI_CALL surfaceCapabilities(VkPhysicalDevice,
         const VkPhysicalDeviceSurfaceInfo2KHR*, VkSurfaceCapabilities2KHR* caps)
 {
     auto* timing = static_cast<VkPresentTimingSurfaceCapabilitiesEXT*>(caps->pNext);
+    if (timing->pNext)
+        static_cast<VkSurfaceCapabilitiesPresentId2KHR*>(timing->pNext)->presentId2Supported = VK_TRUE;
     timing->presentTimingSupported = VK_TRUE;
     timing->presentAtAbsoluteTimeSupported = nativeSurfaceSupported;
     timing->presentStageQueries = VK_PRESENT_STAGE_IMAGE_FIRST_PIXEL_OUT_BIT_EXT;
@@ -70,7 +72,7 @@ VKAPI_ATTR VkResult VKAPI_CALL timeDomains(VkDevice, VkSwapchainKHR handle,
         VkSwapchainTimeDomainPropertiesEXT* props, uint64_t* counter)
 {
     assert(handle == swapchain);
-    *counter = 1;
+    *counter = reportDomainCounter;
     if (props->pTimeDomains) {
         assert(props->timeDomainCount == 1);
         props->pTimeDomains[0] = stageLocal ? VK_TIME_DOMAIN_PRESENT_STAGE_LOCAL_EXT :
@@ -297,9 +299,9 @@ int main()
     timingOffsetNs = 0;
 
 #ifdef VK_EXT_present_timing
-    assert(VulkanTiming::supportsScheduling(instanceProc, instance, VK_NULL_HANDLE, VK_NULL_HANDLE));
+    assert(VulkanTiming::supportsPresentTiming(instanceProc, instance, VK_NULL_HANDLE, VK_NULL_HANDLE));
     nativeSurfaceSupported = false;
-    assert(!VulkanTiming::supportsScheduling(instanceProc, instance, VK_NULL_HANDLE, VK_NULL_HANDLE));
+    assert(!VulkanTiming::supportsPresentTiming(instanceProc, instance, VK_NULL_HANDLE, VK_NULL_HANDLE));
     VulkanTiming scheduled;
     assert(scheduled.initializeScheduled(device, false, true));
     auto create = reinterpret_cast<PFN_vkCreateSwapchainKHR>(getDevice(device, "vkCreateSwapchainKHR"));
@@ -456,6 +458,73 @@ int main()
     assert(wayland.slotAvailable() && wayland.statistics().returned == 3);
     wayland.collectScheduledEstimate(native);
     assert(!native.latchSampleValid && !native.capturePrediction.timeUs);
+    destroyChain(device, handle, nullptr);
+
+    // Windows requests reports without absolute timing, even for immediate mode.
+    assert(VulkanTiming::supportsPresentTiming(instanceProc, instance, VK_NULL_HANDLE, VK_NULL_HANDLE,
+                                               VulkanTiming::Mode::ObserveOnly));
+    VulkanTiming observer;
+    assert(observer.initializeObserver(device) && !observer.scheduled());
+    createInfo.presentMode = VK_PRESENT_MODE_IMMEDIATE_KHR;
+    assert(create(device, &createInfo, nullptr, &handle) == VK_SUCCESS);
+    assert(!observer.swapchainTimed()); // No calibratable stage clock. Keep rendering.
+    auto observe = [&](uint64_t id) {
+        observer.begin(id, LiGetMicroseconds() + 100000);
+        assert(submit(queue, &info) == presentResult);
+        VrrPresentFeedback report{};
+        report.presented = presentResult == VK_SUCCESS;
+        observer.finish(report);
+        assert(!report.latchSampleValid && !report.nativeTargetValid && !report.capturePrediction.timeUs);
+        return report;
+    };
+    assert(!observe(499).submissionIdValid);
+    destroyChain(device, handle, nullptr);
+    stageLocal = true;
+    assert(create(device, &createInfo, nullptr, &handle) == VK_SUCCESS);
+    assert(observer.swapchainTimed());
+    assert(!observe(500).submissionIdValid); // Caller owns the ID chain.
+    original.sType = VK_STRUCTURE_TYPE_PRESENT_REGIONS_KHR;
+    assert(observe(501).submissionId == 501 && nativeTarget == 0);
+    assert(observe(502).submissionId == 502);
+    assert(observe(503).submissionId == 503);
+    assert(!observe(504).submissionIdValid && pendingTokens.size() == 3);
+    nativePixelOut = monotonicNs();
+    nativeComplete = true;
+    const auto batch = observe(505);
+    assert(!batch.submissionIdValid && batch.capturePixelOut.submissionId == 501);
+    assert(batch.capturePixelOut.timeUs <= LiGetMicroseconds());
+    assert(observe(506).capturePixelOut.submissionId == 502);
+    assert(observe(507).capturePixelOut.submissionId == 503);
+    observer.reset();
+    nativeComplete = true;
+    nativePixelOut = monotonicNs();
+    assert(!observe(0).capturePixelOut.timeUs);
+    auto rejected = [&](int64_t offsetNs) {
+        assert(observe(508).submissionIdValid);
+        nativePixelOut = offsetNs ? uint64_t(int64_t(monotonicNs()) + offsetNs) : 0;
+        nativeComplete = true;
+        assert(!observe(0).capturePixelOut.timeUs);
+    };
+    rejected(0);
+    rejected(50000000);
+    rejected(-20000000);
+    stageDeviationNs = 600000;
+    rejected(-1000);
+    stageDeviationNs = 0;
+    reportDomainId = 43;
+    rejected(-1000);
+    reportDomainId = 42;
+    assert(observe(510).submissionIdValid);
+    ++reportDomainCounter;
+    nativeComplete = true;
+    nativePixelOut = monotonicNs();
+    assert(!observe(0).capturePixelOut.timeUs);
+    assert(observe(511).submissionIdValid);
+    nativeComplete = true;
+    nativePixelOut = monotonicNs();
+    assert(observe(0).capturePixelOut.submissionId == 511);
+    presentResult = VK_ERROR_OUT_OF_DATE_KHR;
+    assert(!observe(509).submissionIdValid && pendingTokens.empty());
     destroyChain(device, handle, nullptr);
 #endif
     auto destroy = reinterpret_cast<PFN_vkDestroyDevice>(getDevice(device, "vkDestroyDevice"));

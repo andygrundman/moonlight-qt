@@ -154,7 +154,8 @@ void VulkanTiming::reset()
 #ifdef VK_EXT_present_timing
     // A pause or output epoch does not retire a Vulkan present. The next
     // acquire must still observe completion, or destroy the old swapchain.
-    if (scheduled()) {
+    if (m_GetScheduledTimings) {
+        m_Completed.clear();
         m_WaylandPaintedId = 0;
         m_ScheduledEstimate = {};
         m_EstimateAfterToken = m_ScheduledToken;
@@ -175,7 +176,7 @@ VkResult VulkanTiming::presentFrame(PFN_vkQueuePresentKHR next, VkQueue queue, c
     const uint64_t id = m_ArmedId;
     m_ArmedId = 0;
 #ifdef VK_EXT_present_timing
-    if (scheduled()) return presentScheduled(next, queue, info, id);
+    if (m_GetScheduledTimings) return presentScheduled(next, queue, info, id);
 #endif
     if (!id || info->swapchainCount != 1) return next(queue, info);
     // Preserve extensions already owned by libplacebo or another caller.
@@ -203,6 +204,7 @@ VkResult VulkanTiming::presentFrame(PFN_vkQueuePresentKHR next, VkQueue queue, c
 
 void VulkanTiming::collect()
 {
+#ifndef _WIN32
     if (!m_Swapchain) return;
     // Gamescope consumes returned records. Query the count with zero input,
     // then request exactly that count, never an oversized capacity.
@@ -269,6 +271,7 @@ void VulkanTiming::collect()
         if (m_Completed.size() == 64) m_Completed.pop_front();
         m_Completed.push_back({pending.id, uint64_t(converted), (observed - before + 1) / 2 + 1});
     }
+#endif
 }
 
 void VulkanTiming::finish(VrrPresentFeedback& feedback)
@@ -276,6 +279,19 @@ void VulkanTiming::finish(VrrPresentFeedback& feedback)
     m_ArmedId = 0;
 #ifdef VK_EXT_present_timing
     m_RequestedTargetUs = 0;
+    if (m_ObserveOnly) {
+        feedback.submissionIdValid = m_AcceptedId && feedback.presented && !feedback.cancelled;
+        feedback.submissionId = std::exchange(m_AcceptedId, 0);
+        // Drain even on untagged frames. Never gate swapchain acquisition.
+        slotAvailable();
+        if (!m_Completed.empty()) {
+            const auto sample = m_Completed.front();
+            m_Completed.pop_front();
+            feedback.capturePixelOut = {sample.id, sample.time, sample.uncertainty};
+            ++m_Statistics.emitted;
+        }
+        return;
+    }
     if (scheduled()) {
         feedback.nativePresentResult = m_LastPresentResult;
         feedback.presented = m_AcceptedId != 0;
@@ -314,20 +330,30 @@ void VulkanTiming::finish(VrrPresentFeedback& feedback)
 }
 
 #ifdef VK_EXT_present_timing
-bool VulkanTiming::supportsScheduling(PFN_vkGetInstanceProcAddr proc, VkInstance instance,
-                                     VkPhysicalDevice device, VkSurfaceKHR surface)
+bool VulkanTiming::supportsPresentTiming(PFN_vkGetInstanceProcAddr proc, VkInstance instance,
+                                     VkPhysicalDevice device, VkSurfaceKHR surface, Mode mode)
 {
     auto query = reinterpret_cast<PFN_vkGetPhysicalDeviceSurfaceCapabilities2KHR>(
         proc(instance, "vkGetPhysicalDeviceSurfaceCapabilities2KHR"));
     if (!query) return false;
+    VkSurfaceCapabilitiesPresentId2KHR ids{};
+    ids.sType = VK_STRUCTURE_TYPE_SURFACE_CAPABILITIES_PRESENT_ID_2_KHR;
     VkPresentTimingSurfaceCapabilitiesEXT timing{};
+    const bool observeOnly = mode == Mode::ObserveOnly;
+    if (observeOnly) timing.pNext = &ids;
     timing.sType = VK_STRUCTURE_TYPE_PRESENT_TIMING_SURFACE_CAPABILITIES_EXT;
     VkSurfaceCapabilities2KHR caps{VK_STRUCTURE_TYPE_SURFACE_CAPABILITIES_2_KHR, &timing, {}};
     const VkPhysicalDeviceSurfaceInfo2KHR info{
         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SURFACE_INFO_2_KHR, nullptr, surface};
     return query(device, &info, &caps) == VK_SUCCESS &&
-        timing.presentTimingSupported && timing.presentAtAbsoluteTimeSupported &&
+        timing.presentTimingSupported && (observeOnly ? ids.presentId2Supported : timing.presentAtAbsoluteTimeSupported) &&
         (timing.presentStageQueries & VK_PRESENT_STAGE_IMAGE_FIRST_PIXEL_OUT_BIT_EXT);
+}
+
+bool VulkanTiming::initializeObserver(VkDevice device)
+{
+    m_ObserveOnly = true;
+    return initializeScheduled(device);
 }
 
 bool VulkanTiming::initializeScheduled(VkDevice device, bool waylandFramePacing,
@@ -346,6 +372,7 @@ bool VulkanTiming::initializeScheduled(VkDevice device, bool waylandFramePacing,
     m_WaylandFramePacing = waylandFramePacing;
     m_GamescopePrediction = gamescopePrediction && !waylandFramePacing;
     return m_GetTimeDomains && m_SetTimingQueueSize && m_GetScheduledTimings &&
+        (!m_ObserveOnly || m_GetCalibratedTimestamps) &&
         registerDevice(device);
 }
 
@@ -356,14 +383,20 @@ VKAPI_ATTR VkResult VKAPI_CALL VulkanTiming::createSwapchain(
     auto create = reinterpret_cast<PFN_vkCreateSwapchainKHR>(
         deviceLoader.load()(device, "vkCreateSwapchainKHR"));
     auto observer = timingForDevice(device);
-    if (!observer || !observer->scheduled()) return create(device, info, allocator, swapchain);
+    if (!observer || !observer->m_GetScheduledTimings) return create(device, info, allocator, swapchain);
 
     VkSwapchainCreateInfoKHR copy = *info;
     copy.flags |= VK_SWAPCHAIN_CREATE_PRESENT_TIMING_BIT_EXT |
                   VK_SWAPCHAIN_CREATE_PRESENT_ID_2_BIT_KHR;
     const auto result = create(device, &copy, allocator, swapchain);
-    if (result != VK_SUCCESS) return result;
-    if (!observer->configureSwapchain(*swapchain)) {
+    if (result != VK_SUCCESS) {
+        // A non-null oldSwapchain was retired by the first create call.
+        if (observer->m_ObserveOnly && !info->oldSwapchain && result == VK_ERROR_INITIALIZATION_FAILED)
+            return create(device, info, allocator, swapchain);
+        return result;
+    }
+    const bool configured = observer->configureSwapchain(*swapchain);
+    if (!configured && !observer->m_ObserveOnly) {
         auto destroy = reinterpret_cast<PFN_vkDestroySwapchainKHR>(
             deviceLoader.load()(device, "vkDestroySwapchainKHR"));
         destroy(device, *swapchain, allocator);
@@ -374,7 +407,8 @@ VKAPI_ATTR VkResult VKAPI_CALL VulkanTiming::createSwapchain(
     observer->m_ScheduledPresents.clear();
     observer->m_ScheduledEstimate = {};
     observer->m_WaylandPaintedId = 0;
-    observer->m_TimingConfigured = true;
+    observer->m_Completed.clear();
+    observer->m_TimingConfigured = configured;
     return result;
 }
 
@@ -382,8 +416,9 @@ VKAPI_ATTR void VKAPI_CALL VulkanTiming::destroySwapchain(
     VkDevice device, VkSwapchainKHR swapchain, const VkAllocationCallbacks* allocator)
 {
     if (auto observer = timingForDevice(device);
-        observer && observer->scheduled() && observer->m_Swapchain == swapchain) {
+        observer && observer->m_GetScheduledTimings && observer->m_Swapchain == swapchain) {
         observer->m_Swapchain = VK_NULL_HANDLE;
+        observer->m_Completed.clear();
         observer->m_ScheduledPresents.clear();
         observer->m_ScheduledEstimate = {};
         observer->m_WaylandPaintedId = 0;
@@ -407,6 +442,9 @@ bool VulkanTiming::configureSwapchain(VkSwapchainKHR swapchain)
     properties.pTimeDomainIds = ids.data();
     if (m_GetTimeDomains(m_Device, swapchain, &properties, &counter) != VK_SUCCESS) return false;
     for (uint32_t i = 0; i < properties.timeDomainCount; ++i) {
+        // Stage-local is mandatory for EXT and always in nanoseconds.
+        // Calibrate this exact swapchain/stage instead of assuming a QPC epoch.
+        if (m_ObserveOnly && clocks[i] != VK_TIME_DOMAIN_PRESENT_STAGE_LOCAL_EXT) continue;
         if (clocks[i] != VK_TIME_DOMAIN_CLOCK_MONOTONIC_KHR &&
             clocks[i] != VK_TIME_DOMAIN_CLOCK_MONOTONIC_RAW_KHR &&
             !(clocks[i] == VK_TIME_DOMAIN_PRESENT_STAGE_LOCAL_EXT && m_GetCalibratedTimestamps))
@@ -414,7 +452,8 @@ bool VulkanTiming::configureSwapchain(VkSwapchainKHR swapchain)
         m_TimeDomainId = ids[i];
         m_TimeDomain = clocks[i];
         m_TimeDomainsCounter = counter;
-        return m_SetTimingQueueSize(m_Device, swapchain, m_WaylandFramePacing ? kWaylandTimingCapacity : 1) == VK_SUCCESS;
+        const uint32_t capacity = (m_ObserveOnly || m_WaylandFramePacing) ? kTimingCapacity : 1;
+        return m_SetTimingQueueSize(m_Device, swapchain, capacity) == VK_SUCCESS;
     }
     return false;
 }
@@ -422,6 +461,9 @@ bool VulkanTiming::configureSwapchain(VkSwapchainKHR swapchain)
 bool VulkanTiming::sampleSwapchainClock(uint64_t& nativeNs, uint64_t& deviationNs) const
 {
     if (m_TimeDomain != VK_TIME_DOMAIN_PRESENT_STAGE_LOCAL_EXT) {
+#ifdef _WIN32
+        return false;
+#else
         if (m_TimeDomain != VK_TIME_DOMAIN_CLOCK_MONOTONIC_KHR &&
                 m_TimeDomain != VK_TIME_DOMAIN_CLOCK_MONOTONIC_RAW_KHR) return false;
         const auto clockId = m_TimeDomain == VK_TIME_DOMAIN_CLOCK_MONOTONIC_KHR ?
@@ -431,6 +473,7 @@ bool VulkanTiming::sampleSwapchainClock(uint64_t& nativeNs, uint64_t& deviationN
         nativeNs = uint64_t(clock.tv_sec) * 1000000000 + clock.tv_nsec;
         deviationNs = 0;
         return true;
+#endif
     }
     const VkSwapchainCalibratedTimestampInfoEXT swapchainClock{
         VK_STRUCTURE_TYPE_SWAPCHAIN_CALIBRATED_TIMESTAMP_INFO_EXT, nullptr,
@@ -446,39 +489,46 @@ void VulkanTiming::collectScheduledEstimate(VrrPresentFeedback& feedback)
     const auto estimate = std::exchange(m_ScheduledEstimate, {});
     if (!estimate.pixelOutNs) return;
 
-    // The matching report opened admission already. Correlate its clock after
-    // the next submit, without adding a query or wait to the retirement loop.
+    const auto sample = correlatePixelOut(estimate);
+    if (!sample.time) return;
+    if (m_TimeDomain != VK_TIME_DOMAIN_PRESENT_STAGE_LOCAL_EXT) {
+        feedback.capturePrediction = {sample.id, sample.time, sample.uncertainty};
+        return;
+    }
+    feedback.latchSampleValid = true;
+    feedback.latchTimeKind = Vrr13::PresentationTimeKind::DisplayEstimate;
+    feedback.captureDisplayIsNested = false;
+    feedback.latchSubmissionId = sample.id;
+    feedback.latchTimeUs = sample.time;
+    feedback.presentationUncertaintyUs = sample.uncertainty;
+    ++m_Statistics.emitted;
+}
+
+VulkanTiming::Completed VulkanTiming::correlatePixelOut(const ScheduledEstimate& estimate)
+{
+    // Bracket a sample of the exact clock used for this pixel-out report.
     const uint64_t beforeUs = LiGetMicroseconds();
     uint64_t nativeNs = 0, deviationNs = 0;
-    if (!sampleSwapchainClock(nativeNs, deviationNs) || !nativeNs) return;
+    if (!sampleSwapchainClock(nativeNs, deviationNs) || !nativeNs) return {};
     const uint64_t afterUs = LiGetMicroseconds();
-    if (afterUs < beforeUs || afterUs - beforeUs > 500) return;
+    if (afterUs < beforeUs || afterUs - beforeUs > 500) return {};
 
     constexpr uint64_t maxAgeUs = 100000;
     const uint64_t nativeUs = nativeNs / 1000;
     const uint64_t pixelOutUs = estimate.pixelOutNs / 1000;
     const uint64_t localUs = beforeUs + (afterUs - beforeUs) / 2;
     const uint64_t distanceUs = std::max(nativeUs, pixelOutUs) - std::min(nativeUs, pixelOutUs);
-    if (distanceUs > maxAgeUs || (pixelOutUs < nativeUs && distanceUs >= localUs)) return;
+    if (distanceUs > maxAgeUs || (pixelOutUs < nativeUs && distanceUs >= localUs)) return {};
 
-    const uint64_t predictedUs = pixelOutUs >= nativeUs ? localUs + distanceUs : localUs - distanceUs;
-    if (predictedUs < estimate.submittedUs || predictedUs - estimate.submittedUs > maxAgeUs) return;
+    const uint64_t pixelUs = pixelOutUs >= nativeUs ? localUs + distanceUs : localUs - distanceUs;
+    if (pixelUs < estimate.submittedUs || pixelUs - estimate.submittedUs > maxAgeUs) return {};
 
     const uint64_t uncertaintyUs = (afterUs - beforeUs + 1) / 2 +
         (deviationNs + 999) / 1000 + 1;
-    if (uncertaintyUs > 500) return;
+    if (uncertaintyUs > 500) return {};
 
-    if (m_TimeDomain != VK_TIME_DOMAIN_PRESENT_STAGE_LOCAL_EXT) {
-        feedback.capturePrediction = {estimate.id, predictedUs, uncertaintyUs};
-        return;
-    }
-    feedback.latchSampleValid = true;
-    feedback.latchTimeKind = Vrr13::PresentationTimeKind::DisplayEstimate;
-    feedback.captureDisplayIsNested = false;
-    feedback.latchSubmissionId = estimate.id;
-    feedback.latchTimeUs = predictedUs;
-    feedback.presentationUncertaintyUs = uncertaintyUs;
-    ++m_Statistics.emitted;
+    if (m_ObserveOnly && pixelUs > afterUs) { ++m_Statistics.future; return {}; }
+    return {estimate.id, pixelUs, uncertaintyUs};
 }
 
 uint64_t VulkanTiming::targetInSwapchainClock(uint64_t targetUs)
@@ -506,7 +556,7 @@ bool VulkanTiming::canSubmitScheduled() const
     // out. KWin can have two painted frames in flight, but only one commit
     // can be waiting to be picked up for a repaint.
     return m_ScheduledPresents.empty() ||
-        (m_WaylandFramePacing && m_ScheduledPresents.size() < kWaylandTimingCapacity &&
+        (m_WaylandFramePacing && m_ScheduledPresents.size() < kTimingCapacity &&
          m_WaylandPaintedId != 0 && m_ScheduledPresents.back().id == m_WaylandPaintedId);
 }
 
@@ -517,8 +567,8 @@ bool VulkanTiming::slotAvailable(uint64_t paintedId)
 
     // Read all possible completions in one call. Mesa can consume completed
     // entries even when the supplied result array is too small to return them.
-    std::array<VkPresentStageTimeEXT, kWaylandTimingCapacity> stages{};
-    std::array<VkPastPresentationTimingEXT, kWaylandTimingCapacity> timings{};
+    std::array<VkPresentStageTimeEXT, kTimingCapacity> stages{};
+    std::array<VkPastPresentationTimingEXT, kTimingCapacity> timings{};
     for (size_t i = 0; i < m_ScheduledPresents.size(); ++i) {
         timings[i].sType = VK_STRUCTURE_TYPE_PAST_PRESENTATION_TIMING_EXT;
         timings[i].presentStageCount = 1;
@@ -543,16 +593,27 @@ bool VulkanTiming::slotAvailable(uint64_t paintedId)
         const auto completed = std::find_if(m_ScheduledPresents.begin(), m_ScheduledPresents.end(),
             [&](const ScheduledPresent& pending) { return pending.token == timing.presentId; });
         if (completed != m_ScheduledPresents.end()) {
-            if (m_GamescopePrediction && completed->token > m_EstimateAfterToken &&
+            if ((m_ObserveOnly || m_GamescopePrediction) && completed->token > m_EstimateAfterToken &&
                     properties.timeDomainsCounter == m_TimeDomainsCounter &&
                     timing.timeDomain == m_TimeDomain && timing.timeDomainId == m_TimeDomainId &&
                     timing.presentStageCount == 1 &&
                     stages[i].stage == VK_PRESENT_STAGE_IMAGE_FIRST_PIXEL_OUT_BIT_EXT && stages[i].time) {
-                m_ScheduledEstimate = {completed->id, completed->submitted, stages[i].time};
+                const ScheduledEstimate report{completed->id, completed->submitted, stages[i].time};
+                if (m_ObserveOnly) {
+                    const auto sample = correlatePixelOut(report);
+                    if (sample.time) m_Completed.push_back(sample);
+                }
+                else m_ScheduledEstimate = report;
             }
             m_ScheduledPresents.erase(completed);
             ++m_Statistics.returned;
         }
+    }
+    if (m_ObserveOnly && properties.timeDomainsCounter != m_TimeDomainsCounter) {
+        // Moving between outputs can replace the stage clock without recreating
+        // the swapchain. Drain the old tokens before requesting a new domain.
+        reset();
+        m_TimingConfigured = m_ScheduledPresents.empty() && configureSwapchain(m_Swapchain);
     }
     return canSubmitScheduled();
 }
@@ -561,15 +622,27 @@ VkResult VulkanTiming::presentScheduled(PFN_vkQueuePresentKHR next, VkQueue queu
                                         const VkPresentInfoKHR* info, uint64_t id)
 {
     const auto targetUs = std::exchange(m_RequestedTargetUs, 0);
-    if (info->swapchainCount != 1 || info->pSwapchains[0] != m_Swapchain ||
-        !m_TimingConfigured || !canSubmitScheduled()) {
+    const bool eligible = info->swapchainCount == 1 && info->pSwapchains[0] == m_Swapchain &&
+        m_TimingConfigured;
+    if (m_ObserveOnly) {
+        if (!id || !eligible || m_ScheduledPresents.size() >= kTimingCapacity)
+            return next(queue, info);
+        for (auto* p = static_cast<const VkBaseInStructure*>(info->pNext); p; p = p->pNext) {
+            if (p->sType == VK_STRUCTURE_TYPE_PRESENT_ID_2_KHR ||
+                p->sType == VK_STRUCTURE_TYPE_PRESENT_ID_KHR ||
+                p->sType == VK_STRUCTURE_TYPE_PRESENT_TIMINGS_INFO_EXT ||
+                p->sType == VK_STRUCTURE_TYPE_PRESENT_TIMES_INFO_GOOGLE)
+                return next(queue, info);
+        }
+    }
+    else if (!eligible || !canSubmitScheduled()) {
         if (info->pResults && info->swapchainCount == 1)
             info->pResults[0] = VK_ERROR_OUT_OF_DATE_KHR;
         return m_LastPresentResult = VK_ERROR_OUT_OF_DATE_KHR;
     }
     const uint64_t token = ++m_ScheduledToken;
     const VkPresentId2KHR presentId{VK_STRUCTURE_TYPE_PRESENT_ID_2_KHR, info->pNext, 1, &token};
-    const uint64_t targetNs = targetInSwapchainClock(targetUs);
+    const uint64_t targetNs = m_ObserveOnly ? 0 : targetInSwapchainClock(targetUs);
     const auto targetStage = m_TimeDomain == VK_TIME_DOMAIN_PRESENT_STAGE_LOCAL_EXT ?
         VK_PRESENT_STAGE_IMAGE_FIRST_PIXEL_OUT_BIT_EXT : VkPresentStageFlagBitsEXT{};
     const VkPresentTimingInfoEXT timing{VK_STRUCTURE_TYPE_PRESENT_TIMING_INFO_EXT, nullptr,
