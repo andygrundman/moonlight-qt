@@ -17,7 +17,8 @@ presenter independently. The original latency HUD sections reflect the M6 change
 top of `61cff94a`. The DXGI SPTP integration extends the Vulkan and D3D11
 Composition comparison in `cba233b8` with common-c `8686ec1b`. Windows Vulkan
 observation builds on the DXGI integration in `c09c1de2`. Metal SPTP extends
-the presentation history in `aeeeff66`.
+the presentation history in `aeeeff66`. MoltenVK extends the macOS negotiation
+in `5fc0b94f`.
 The original Valve Steam Link SLVideo decoder owns its own external presentation.
 The opt-in Windows Composition gap refresh uses first-packet RTP timing and
 verified independent-flip feedback as described in section 10.4.
@@ -159,7 +160,8 @@ every frame's capture timestamp (`frameTimingIntervalMs = 1`). This negotiation
 precedes final renderer selection. After any startup fallback, the pacer enables
 [PresentTracker](app/streaming/video/ffmpeg-renderers/pacer/presenttracker.h)
 for Linux Vulkan, Windows D3D11 (Composition or DXGI), Windows Vulkan with
-an initialized pixel-out observer, or macOS Metal. It accepts feedback only
+an initialized pixel-out observer, macOS Metal, or macOS MoltenVK with
+`VK_GOOGLE_display_timing`. It accepts feedback only
 from the selected presenter. The macOS sample layer remains outside SPTP.
 This path works independently of the legacy capture header and clock.
 Common-c converts the host's monotonic nanoseconds to client microseconds
@@ -2099,6 +2101,23 @@ after their timestamps pass. These paths also support the local
 decoder-to-display span without host capture timestamps. The timing graph
 and display interval score accept measured events only.
 
+macOS Vulkan uses the buffered libplacebo presenter. On an SPTP session,
+the observer requests `VK_GOOGLE_display_timing` when available and attaches
+a nonzero token with `desiredPresentTime = 0`. It polls after accepted presents,
+matches each result by token, and clears pending reports on swapchain or
+output changes. The observer never schedules a presentation or asks Metal
+for another drawable.
+
+[MoltenVK 1.4.2](https://github.com/KhronosGroup/MoltenVK/blob/v1.4.2/MoltenVK/MoltenVK/GPUObjects/MVKImage.mm#L1550-L1584)
+normally reports the drawable's Core Animation `presentedTime` in nanoseconds.
+It substitutes a runtime timestamp for a zero value without marking the
+substitution in [swapchain history](https://github.com/KhronosGroup/MoltenVK/blob/v1.4.2/MoltenVK/MoltenVK/GPUObjects/MVKSwapchain.mm#L234-L249).
+The HUD therefore labels these results **MoltenVK est.** and accounts for
+them separately from native Metal events and Gamescope predictions. A fresh
+`CACurrentMediaTime()` sample uses the native Metal clock translation limits.
+Future, pre-submission, stale and unmatched reports are rejected. Both
+capture clocks can use the same matched estimate.
+
 Windows Vulkan uses the buffered presenter. For sessions requesting frame
 timing, [plvk.cpp](app/streaming/video/ffmpeg-renderers/plvk.cpp) logs
 `Vulkan SPTP` with the selected adapter, driver and extension revisions.
@@ -2131,8 +2150,8 @@ and RTP timestamp carried through FFmpeg packet metadata or synchronous
 PyroWave output. Reconstructed frames have no capture identity. On feedback
 and stats reads, the tracker retries `LiGetFrameCaptureTimeUs()` until it gets
 `FRAME_TIMING_EXACT`. Exact describes the host entry, not clock accuracy.
-Only a matching, non-nested OS event or an elapsed Gamescope estimate can
-complete a sample. Each has its own sum and count. Submission-only timing,
+Only a matching, non-nested OS event, an elapsed Gamescope estimate or a
+validated MoltenVK estimate can complete a Vulkan sample. Each has its own sum and count. Submission-only timing,
 RTP extrapolation, missing identities and discarded commits contribute no
 samples. Display epoch changes and SPTP resets invalidate pending matches.
 This observer does not change controller input, trace data or presentation

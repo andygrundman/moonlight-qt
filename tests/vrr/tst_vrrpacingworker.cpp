@@ -5137,6 +5137,28 @@ void testVulkanCaptureTiming()
     history.recordFeedback(feedback, 0, 0, 22000, history.epoch(), {11, 0, true});
     expect(history.sptpTotals(23000).displaySamples == 1, "only current Vulkan feedback is accepted");
 
+    CapturePresentationHistory molten(legacy);
+    molten.enableSptp(VrrNativePresentationBackend::Vulkan, lookup, clock);
+    feedback = {};
+    feedback.nativeBackend = VrrNativePresentationBackend::Vulkan;
+    feedback.nativeBackendValid = feedback.presented = feedback.submissionIdValid = true;
+    feedback.submissionTimeValid = true;
+    feedback.submissionId = 39;
+    feedback.submissionTimeUs = 10000;
+    exact = false;
+    molten.recordFeedback(feedback, 8000, 0, 11000, 0, {11, 0, true});
+    feedback.presented = feedback.submissionIdValid = false;
+    feedback.capturePrediction = {39, 17000, 50, true};
+    molten.recordFeedback(feedback, 0, 0, 19000);
+    expect(!molten.sptpTotals(20000).samples(), "MoltenVK waits for exact frame metadata");
+    exact = true;
+    SptpLatencyTotals window{};
+    window.add(molten.sptpTotals(160000));
+    expect(window.samples() == 1 && molten.stats(160000).medianUs == 9000 &&
+           PerformanceStats::formatSptpLatency(window) ==
+           "SPTP capture to display (MoltenVK est.): 9.00 ms avg (1 frame)\n",
+           "MoltenVK reports share the legacy endpoint and have a distinct SPTP average");
+
     CapturePresentationHistory windowsVulkan(legacy);
     windowsVulkan.enableSptp(VrrNativePresentationBackend::Vulkan, lookup, clock);
     feedback = {};
@@ -5159,17 +5181,17 @@ void testVulkanCaptureTiming()
     const FrameIdentity frame{11, 0, true};
     tracker.trackPresent(1, frame, 10000);
     tracker.processPending(12000, 1);
-    tracker.notifyDisplayed(1, 13000, false);
+    tracker.notifyDisplayed(1, 13000);
     tracker.trackPresent(2, frame, 11000);
-    tracker.notifyDisplayed(2, 10000, false);
+    tracker.notifyDisplayed(2, 10000);
     tracker.trackPresent(3, {}, 12000);
-    tracker.notifyDisplayed(3, 13000, false);
+    tracker.notifyDisplayed(3, 13000);
     tracker.trackPresent(4, {12, UINT32_MAX, true}, 13000);
-    tracker.notifyDisplayed(4, 16000, false);
+    tracker.notifyDisplayed(4, 16000);
     tracker.processPending(17000);
     expect(!tracker.totals().displaySamples, "reject discarded, invalid and impossible frame times");
     tracker.trackPresent(5, frame, 18000);
-    tracker.notifyDisplayed(5, 19000, false);
+    tracker.notifyDisplayed(5, 19000);
     synced = false;
     tracker.processPending(20000);
     synced = true;
@@ -5178,15 +5200,15 @@ void testVulkanCaptureTiming()
     tracker.processPending(22000);
     expect(!tracker.totals().displaySamples, "a clock reset invalidates unresolved frames");
     tracker.trackPresent(6, frame, 23000);
-    tracker.notifyDisplayed(6, 24000, false);
+    tracker.notifyDisplayed(6, 24000);
     tracker.processPending(1023001);
     expect(!tracker.totals().displaySamples, "expired feedback is never counted");
     tracker.trackPresent(7, frame, 25000);
     tracker.trackPresent(519, frame, 26000);
-    tracker.notifyDisplayed(7, 29000, false);
-    tracker.notifyDisplayed(519, 30000, false);
+    tracker.notifyDisplayed(7, 29000);
+    tracker.notifyDisplayed(519, 30000);
     tracker.processPending(31000);
-    tracker.notifyDisplayed(519, 30000, false);
+    tracker.notifyDisplayed(519, 30000);
     tracker.processPending(32000);
     expect(tracker.totals().displaySamples == 1 && tracker.totals().displayUs == 22000,
            "ring reuse and duplicate events cannot misattribute a display");

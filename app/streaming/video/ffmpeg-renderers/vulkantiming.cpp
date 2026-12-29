@@ -1,4 +1,5 @@
 #include "vulkantiming.h"
+#include "presentationclock.h"
 #include <Limelight.h>
 #include <algorithm>
 #include <atomic>
@@ -95,8 +96,9 @@ VKAPI_ATTR void VKAPI_CALL VulkanTiming::destroyDevice(VkDevice device, const Vk
     fn(device, allocator);
 }
 
-bool VulkanTiming::initialize(VkDevice device)
+bool VulkanTiming::initialize(VkDevice device, CoreAnimationClock coreAnimationTimeNs)
 {
+    m_CoreAnimationTimeNs = coreAnimationTimeNs;
     auto source = deviceLoader.load();
     if (!source) return false;
     m_GetTimings = reinterpret_cast<PFN_vkGetPastPresentationTimingGOOGLE>(source(device, "vkGetPastPresentationTimingGOOGLE"));
@@ -222,7 +224,32 @@ void VulkanTiming::collect()
     }
     count = std::min<uint32_t>(count, times.size());
     m_Statistics.returned += count;
+    const auto takePending = [this](uint32_t token) -> Pending {
+        for (auto& entry : m_Pending) {
+            if (token && entry.token == token) return std::exchange(entry, {});
+        }
+        ++m_Statistics.unmatched;
+        return {};
+    };
     const uint64_t before = LiGetMicroseconds();
+    if (m_CoreAnimationTimeNs) {
+        // MoltenVK stores MTLDrawable.presentedTime in nanoseconds. A zero
+        // drawable time can be replaced with its runtime clock, with no flag.
+        const uint64_t reference = m_CoreAnimationTimeNs();
+        const uint64_t after = LiGetMicroseconds();
+        for (uint32_t i = 0; i < count; ++i) {
+            const auto& report = times[i];
+            const auto pending = takePending(report.presentID);
+            if (!pending.id) continue;
+            const auto sample = PresentationClockSample::translate(
+                report.actualPresentTime / 100, reference / 100, before, after);
+            if (!sample.timeUs) { ++m_Statistics.clockRejected; continue; }
+            if (sample.timeUs < pending.submitted) { ++m_Statistics.beforeSubmission; continue; }
+            if (m_Predictions.size() == 64) m_Predictions.pop_front();
+            m_Predictions.push_back({pending.id, sample.timeUs, sample.uncertaintyUs, true});
+        }
+        return;
+    }
     timespec clock{};
     if (clock_gettime(CLOCK_MONOTONIC, &clock) != 0) {
         m_Statistics.clockRejected += count;
@@ -244,12 +271,8 @@ void VulkanTiming::collect()
     });
     for (uint32_t i = 0; i < count; ++i) {
         const auto& t = times[i];
-        auto p = std::find_if(m_Pending.begin(), m_Pending.end(), [&](const auto& pending) {
-            return pending.token && pending.token == t.presentID;
-        });
-        if (p == m_Pending.end()) { ++m_Statistics.unmatched; continue; }
-        const auto pending = *p;
-        *p = {};
+        const auto pending = takePending(t.presentID);
+        if (!pending.id) continue;
         const int64_t converted = int64_t(t.actualPresentTime / 1000) + offset;
         if (!t.actualPresentTime || converted <= 0) { ++m_Statistics.invalid; continue; }
         if (uint64_t(converted) < pending.submitted) { ++m_Statistics.beforeSubmission; continue; }
@@ -304,6 +327,8 @@ void VulkanTiming::finish(VrrPresentFeedback& feedback)
         return;
     }
 #endif
+    if (m_CoreAnimationTimeNs)
+        feedback.submissionIdValid = false;
     if (m_AcceptedId && feedback.presented && !feedback.cancelled) {
         feedback.submissionIdValid = true;
         feedback.submissionId = m_AcceptedId;
@@ -313,6 +338,7 @@ void VulkanTiming::finish(VrrPresentFeedback& feedback)
     if (m_Completed.empty()) {
         if (!m_Predictions.empty()) {
             feedback.capturePrediction = m_Predictions.front();
+            if (m_CoreAnimationTimeNs) ++m_Statistics.emitted;
             m_Predictions.pop_front();
         }
         return;

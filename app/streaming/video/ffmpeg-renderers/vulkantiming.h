@@ -20,7 +20,8 @@ public:
     };
     ~VulkanTiming();
     static PFN_vkGetInstanceProcAddr bridge(PFN_vkGetInstanceProcAddr loader);
-    bool initialize(VkDevice device);
+    using CoreAnimationClock = uint64_t (*)();
+    bool initialize(VkDevice device, CoreAnimationClock coreAnimationTimeNs = nullptr);
     void begin(uint64_t id, uint64_t targetUs = 0);
     void finish(VrrPresentFeedback& feedback);
     void reset();
@@ -87,6 +88,7 @@ private:
     bool registerDevice(VkDevice);
     VkDevice m_Device = VK_NULL_HANDLE;
     VkSwapchainKHR m_Swapchain = VK_NULL_HANDLE;
+    CoreAnimationClock m_CoreAnimationTimeNs = nullptr;
     PFN_vkGetPastPresentationTimingGOOGLE m_GetTimings = nullptr;
     std::array<Pending, 256> m_Pending{};
     std::deque<Completed> m_Completed;

@@ -465,7 +465,7 @@ libplacebo {
         # Use the vendored Khronos headers (1.4.363) even with older Windows dependencies.
         INCLUDEPATH = $$PWD/../pyrowave/pyrowave/Granite/third_party/khronos/vulkan-headers/include $$INCLUDEPATH
     }
-    linux|win32 {
+    linux|win32|macx {
         SOURCES += streaming/video/ffmpeg-renderers/vulkantiming.cpp
         HEADERS += streaming/video/ffmpeg-renderers/vulkantiming.h
     }

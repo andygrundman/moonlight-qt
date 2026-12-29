@@ -53,7 +53,8 @@ linux:packagesExist(sdl2) {
     gpuperformancehold.file = $$PWD/gpuperformancehold.pro
     SUBDIRS += gpuperformancehold
 }
-linux:packagesExist(vulkan) {
+linux:packagesExist(vulkan): CONFIG += test_vulkan_timing
+macx|test_vulkan_timing {
     vulkantiming.file = $$PWD/vulkantiming.pro
     SUBDIRS += vulkantiming
 }

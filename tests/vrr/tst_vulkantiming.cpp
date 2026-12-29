@@ -298,6 +298,48 @@ int main()
     assert(frame(122).capturePrediction.submissionId == 122);
     timingOffsetNs = 0;
 
+    // MoltenVK reports drawable times on the Core Animation clock. Simulate
+    // a different epoch and delivery in a different order from submission.
+    VulkanTiming molten;
+    constexpr uint64_t caOffsetNs = 5000000000;
+    assert(molten.initialize(device, [] { return monotonicNs() + caOffsetNs; }));
+    auto drawable = [&](uint64_t id) {
+        molten.begin(id);
+        assert(submit(queue, &info) == presentResult);
+        VrrPresentFeedback f{};
+        f.presented = presentResult == VK_SUCCESS;
+        f.submissionIdValid = true; // Buffered renderer provisionally assigned an ID.
+        molten.finish(f);
+        assert(f.submissionIdValid == f.presented && !f.latchSampleValid);
+        return f.capturePrediction;
+    };
+    timingOffsetNs = caOffsetNs;
+    hold = true;
+    assert(!drawable(201).timeUs && !drawable(202).timeUs);
+    std::reverse(history.begin(), history.end());
+    hold = false;
+    const auto report = drawable(203);
+    assert(report.moltenVk && report.submissionId == 202 && report.timeUs <= LiGetMicroseconds());
+    assert(report.timeUs && report.uncertaintyUs <= 500);
+    assert(drawable(204).submissionId == 201);
+    molten.reset();
+    timingOffsetNs = caOffsetNs + 50000000;
+    assert(!drawable(205).timeUs); // Future reports never become predictions.
+    timingOffsetNs = caOffsetNs - 200000000;
+    assert(!drawable(206).timeUs);
+    timingOffsetNs = caOffsetNs - 30000000;
+    assert(!drawable(207).timeUs);
+    timingOffsetNs = caOffsetNs;
+    hold = true;
+    assert(!drawable(208).timeUs);
+    molten.reset();
+    hold = false;
+    assert(drawable(209).submissionId == 209 && molten.statistics().unmatched == 1);
+    presentResult = VK_ERROR_OUT_OF_DATE_KHR;
+    assert(!drawable(210).timeUs);
+    presentResult = VK_SUCCESS;
+    timingOffsetNs = 0;
+
 #ifdef VK_EXT_present_timing
     assert(VulkanTiming::supportsPresentTiming(instanceProc, instance, VK_NULL_HANDLE, VK_NULL_HANDLE));
     nativeSurfaceSupported = false;

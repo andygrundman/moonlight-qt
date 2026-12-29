@@ -298,7 +298,7 @@ PlVkRenderer::~PlVkRenderer()
 #if defined(HAS_WAYLAND) && defined(Q_OS_LINUX)
     m_GamescopeRepaint.reset();
 #endif
-#if defined(Q_OS_LINUX) || defined(Q_OS_WIN)
+#if defined(Q_OS_LINUX) || defined(Q_OS_WIN) || defined(Q_OS_MACOS)
     if (m_VulkanTiming && m_VulkanTiming->statistics().submissions) {
         const auto& stats = m_VulkanTiming->statistics();
         SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
@@ -618,6 +618,17 @@ bool PlVkRenderer::tryInitializeDevice(VkPhysicalDevice device, VkPhysicalDevice
     if (gamescopeTiming)
 #endif
         vkParams.get_proc_addr = VulkanTiming::bridge(vkParams.get_proc_addr);
+#elif defined(Q_OS_MACOS)
+    const bool observe = !decoderParams->testOnly && Session::get() && Session::get()->frameTimingRequested();
+    const bool moltenTiming = observe &&
+        isExtensionSupportedByPhysicalDevice(device, VK_GOOGLE_DISPLAY_TIMING_EXTENSION_NAME);
+    if (moltenTiming) {
+        if (std::none_of(optionalExtensions.begin(), optionalExtensions.end(), [](const char* name) {
+                return !strcmp(name, VK_GOOGLE_DISPLAY_TIMING_EXTENSION_NAME);
+            }))
+            optionalExtensions.push_back(VK_GOOGLE_DISPLAY_TIMING_EXTENSION_NAME);
+        vkParams.get_proc_addr = VulkanTiming::bridge(vkParams.get_proc_addr);
+    }
 #endif
     vkParams.opt_extensions = optionalExtensions.data();
     vkParams.num_opt_extensions = int(optionalExtensions.size());
@@ -683,13 +694,21 @@ bool PlVkRenderer::tryInitializeDevice(VkPhysicalDevice device, VkPhysicalDevice
     }
 #endif
 
-#if defined(Q_OS_LINUX) || defined(Q_OS_WIN)
+#if defined(Q_OS_LINUX) || defined(Q_OS_WIN) || defined(Q_OS_MACOS)
     const auto deviceExtensionEnabled = [this](const char* name) {
         for (int i = 0; i < m_Vulkan->num_extensions; ++i)
             if (!SDL_strcmp(m_Vulkan->extensions[i], name)) return true;
         return false;
     };
-#ifdef VK_EXT_present_timing
+#ifdef Q_OS_MACOS
+    if (moltenTiming && deviceExtensionEnabled(VK_GOOGLE_DISPLAY_TIMING_EXTENSION_NAME)) {
+        auto timing = std::make_unique<VulkanTiming>();
+        if (timing->initialize(m_Vulkan->device, coreAnimationTimeNs))
+            m_VulkanTiming = std::move(timing);
+    }
+    if (observe) SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "MoltenVK SPTP: VK_GOOGLE_display_timing %s",
+                             m_VulkanTiming ? "enabled" : "unavailable");
+#elif defined(VK_EXT_present_timing)
     if (usePresentTiming && deviceExtensionEnabled(VK_EXT_PRESENT_TIMING_EXTENSION_NAME) &&
             deviceExtensionEnabled(VK_KHR_PRESENT_ID_2_EXTENSION_NAME) &&
             deviceExtensionEnabled(VK_KHR_CALIBRATED_TIMESTAMPS_EXTENSION_NAME)) {
@@ -1272,7 +1291,7 @@ void PlVkRenderer::selectPresentationMode(PDECODER_PARAMETERS params)
 
 bool PlVkRenderer::createSwapchain(int depth)
 {
-#if defined(Q_OS_LINUX) || defined(Q_OS_WIN)
+#if defined(Q_OS_LINUX) || defined(Q_OS_WIN) || defined(Q_OS_MACOS)
     if (m_VulkanTiming) m_VulkanTiming->reset();
 #endif
 #ifdef HAS_WAYLAND
@@ -2970,7 +2989,7 @@ VrrPresentFeedback PlVkRenderer::cancelFrame()
 
 void PlVkRenderer::setSuspended(bool suspended)
 {
-#if defined(Q_OS_LINUX) || defined(Q_OS_WIN)
+#if defined(Q_OS_LINUX) || defined(Q_OS_WIN) || defined(Q_OS_MACOS)
     if (m_VulkanTiming) m_VulkanTiming->reset();
 #endif
 #ifdef HAS_WAYLAND
@@ -3239,7 +3258,7 @@ void PlVkRenderer::renderFrameWithCaptureTiming(AVFrame *frame, const CapturePre
         capture.nativeBackend = VrrNativePresentationBackend::Vulkan;
         capture.submissionIdValid = true;
         capture.submissionId = ++m_PresentationId;
-#ifdef Q_OS_WIN
+#if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
         if (m_VulkanTiming && m_CaptureOutputChanged.exchange(false)) {
             m_VulkanTiming->reset();
             capture.captureTimingDiscontinuity = true;
@@ -3254,7 +3273,7 @@ void PlVkRenderer::renderFrameWithCaptureTiming(AVFrame *frame, const CapturePre
             m_PresentationFeedback->request(capture.submissionId, false);
         }
 #endif
-#if defined(Q_OS_LINUX) || defined(Q_OS_WIN)
+#if defined(Q_OS_LINUX) || defined(Q_OS_WIN) || defined(Q_OS_MACOS)
         if (m_VulkanTiming) m_VulkanTiming->begin(capture.submissionId, 0);
 #endif
     }
@@ -3263,10 +3282,15 @@ void PlVkRenderer::renderFrameWithCaptureTiming(AVFrame *frame, const CapturePre
     if (capture.submissionIdValid) {
         capture.presented = capture.submissionTimeValid = submitted;
         capture.captureFifo = m_VkPresentMode == VK_PRESENT_MODE_FIFO_KHR;
-#if defined(Q_OS_LINUX) || defined(Q_OS_WIN)
+#if defined(Q_OS_LINUX) || defined(Q_OS_WIN) || defined(Q_OS_MACOS)
         if (m_VulkanTiming) {
             m_VulkanTiming->finish(capture);
-#ifdef Q_OS_WIN
+#ifdef Q_OS_MACOS
+            if (capture.capturePrediction.timeUs && !m_LoggedPresentationFeedback) {
+                SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "MoltenVK SPTP: received matched display timing");
+                m_LoggedPresentationFeedback = true;
+            }
+#elif defined(Q_OS_WIN)
             if (capture.capturePixelOut.timeUs && !m_LoggedPresentationFeedback) {
                 SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "Vulkan SPTP: received matched first-pixel-out timestamp");
                 m_LoggedPresentationFeedback = true;
@@ -3487,7 +3511,7 @@ bool PlVkRenderer::notifyWindowChanged(PWINDOW_STATE_CHANGE_INFO info)
         // and balances any acquired frame before resizing on its next prepare.
         m_VrrWindowChangePending.store(true);
     }
-#if defined(HAS_WAYLAND) || defined(Q_OS_WIN)
+#if defined(HAS_WAYLAND) || defined(Q_OS_WIN) || defined(Q_OS_MACOS)
     if (info->stateChangeFlags & (WINDOW_STATE_CHANGE_SIZE | WINDOW_STATE_CHANGE_DISPLAY |
                                   WINDOW_STATE_CHANGE_SUSPENDED | WINDOW_STATE_CHANGE_RESTORED)) {
         m_CaptureOutputChanged.store(true);

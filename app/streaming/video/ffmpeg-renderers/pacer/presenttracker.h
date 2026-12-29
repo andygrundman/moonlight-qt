@@ -36,13 +36,16 @@ public:
         entry = {id, frame, submittedUs, 0, Endpoint::Display, fixedPeriodNs};
     }
 
-    void notifyDisplayed(uint64_t id, uint64_t timeUs, bool estimated)
+    enum class DisplaySource { Event, Gamescope, MoltenVK };
+
+    void notifyDisplayed(uint64_t id, uint64_t timeUs, DisplaySource source = DisplaySource::Event)
     {
         auto& entry = m_Pending[id % Capacity];
         if (!id || entry.id != id || timeUs < entry.submittedUs ||
-                (entry.endpointUs && (entry.endpoint != Endpoint::Gamescope || estimated))) return;
+                (entry.endpointUs && (entry.endpoint != Endpoint::Gamescope || source != DisplaySource::Event))) return;
         entry.endpointUs = timeUs;
-        entry.endpoint = estimated ? Endpoint::Gamescope : Endpoint::Display;
+        entry.endpoint = source == DisplaySource::MoltenVK ? Endpoint::MoltenVK :
+                         source == DisplaySource::Gamescope ? Endpoint::Gamescope : Endpoint::Display;
     }
 
     void recordDxgi(const Overlay::TimingGraphInput& event, FrameIdentity frame, uint64_t periodNs)
@@ -116,6 +119,10 @@ public:
                     m_Totals.dxgiEstimateUs += latency;
                     ++m_Totals.dxgiEstimateSamples;
                 }
+                else if (entry.endpoint == Endpoint::MoltenVK) {
+                    m_Totals.moltenVkEstimateUs += latency;
+                    ++m_Totals.moltenVkEstimateSamples;
+                }
                 else if (entry.endpoint == Endpoint::Gamescope) {
                     m_Totals.estimateUs += latency;
                     ++m_Totals.estimateSamples;
@@ -132,7 +139,7 @@ public:
     Totals totals() const { return m_Totals; }
 
 private:
-    enum class Endpoint { Display, Gamescope, DxgiEstimate, DxgiRange };
+    enum class Endpoint { Display, Gamescope, MoltenVK, DxgiEstimate, DxgiRange };
     struct Entry {
         uint64_t id;
         FrameIdentity frame;

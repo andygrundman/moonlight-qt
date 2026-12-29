@@ -241,9 +241,9 @@ public:
         }
         else if (feedback.nativeBackend == VrrNativePresentationBackend::Vulkan &&
                 !usable && !feedback.captureTimingDiscontinuity && feedback.capturePrediction.timeUs) {
-            // Keep early Gamescope reports out of the scheduler and graph.
+            // Keep WSI estimates out of the scheduler and graph.
             const auto& prediction = feedback.capturePrediction;
-            event.displayValid = true;
+            event.displayValid = !prediction.moltenVk || prediction.timeUs <= observedUs;
             event.displayId = prediction.submissionId;
             event.displayUs = prediction.timeUs;
             kind = PresentationTimeKind::DisplayEstimate;
@@ -278,13 +278,15 @@ public:
                     m_Tracker->trackPresent(event.submissionId, identity, event.submissionUs);
                 const bool composition = m_SptpBackend == VrrNativePresentationBackend::Composition;
                 uint64_t discardThrough = feedback.captureDiscardThroughId;
-                // Only Vulkan can supply a Gamescope estimate. Metal needs
+                // Only Vulkan can supply a WSI estimate. Metal needs
                 // presentedTime, even when the legacy HUD has a DisplayLink target.
                 if (event.displayValid && event.displayId && !feedback.captureDisplayIsNested &&
                         (kind == PresentationTimeKind::DisplayEvent ||
                          m_SptpBackend == VrrNativePresentationBackend::Vulkan)) {
-                    m_Tracker->notifyDisplayed(event.displayId, event.displayUs,
-                                               kind == PresentationTimeKind::DisplayEstimate);
+                    using Source = PresentTracker::DisplaySource;
+                    const auto source = kind == PresentationTimeKind::DisplayEvent ? Source::Event :
+                        feedback.capturePrediction.moltenVk ? Source::MoltenVK : Source::Gamescope;
+                    m_Tracker->notifyDisplayed(event.displayId, event.displayUs, source);
                     // Composition emits strictly increasing independent-flip IDs.
                     // Retire skipped IDs but preserve earlier displayed frames
                     // still waiting for their host timestamp.

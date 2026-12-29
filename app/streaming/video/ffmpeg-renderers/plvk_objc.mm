@@ -5,12 +5,18 @@
 
 #import <Metal/Metal.h>
 #import <MetalKit/MetalKit.h>
+#import <QuartzCore/QuartzCore.h>
 
 #include <CoreVideo/CVPixelBuffer.h>
 #include <CoreVideo/CVMetalTexture.h>
 
 #include <vulkan/vulkan.h>
 #include <vulkan/vulkan_metal.h>
+
+uint64_t PlVkRenderer::coreAnimationTimeNs()
+{
+    return static_cast<uint64_t>(CACurrentMediaTime() * 1.0e9);
+}
 
 static id<MTLDevice> getVulkanMetalDevice(pl_vulkan vulkan)
 {

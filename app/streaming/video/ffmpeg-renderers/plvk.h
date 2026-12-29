@@ -20,7 +20,7 @@
 #include <QMutex>
 #include <QWaitCondition>
 
-#if defined(Q_OS_LINUX) || defined(Q_OS_WIN)
+#if defined(Q_OS_LINUX) || defined(Q_OS_WIN) || defined(Q_OS_MACOS)
 #include "vulkantiming.h"
 #endif
 
@@ -69,9 +69,9 @@ public:
     virtual bool prepareDecoderContext(AVCodecContext* context, AVDictionary** options) override;
     virtual void renderFrame(AVFrame* frame) override;
     void renderFrameWithCaptureTiming(AVFrame* frame, const CapturePresentObserver& observer) override;
-#if defined(Q_OS_LINUX) || defined(Q_OS_WIN)
+#if defined(Q_OS_LINUX) || defined(Q_OS_WIN) || defined(Q_OS_MACOS)
     VrrNativePresentationBackend sptpBackend() const override {
-#ifdef Q_OS_WIN
+#if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
         if (!m_VulkanTiming) return VrrNativePresentationBackend::Unknown;
 #endif
         return VrrNativePresentationBackend::Vulkan;
@@ -140,7 +140,7 @@ private:
 #ifdef HAS_WAYLAND
     void pollWaylandPresentation(VrrPresentFeedback& feedback);
 #endif
-#if defined(HAS_WAYLAND) || defined(Q_OS_WIN)
+#if defined(HAS_WAYLAND) || defined(Q_OS_WIN) || defined(Q_OS_MACOS)
     std::atomic<bool> m_CaptureOutputChanged{false};
 #endif
     static void lockQueue(AVHWDeviceContext *dev_ctx, uint32_t queue_family, uint32_t index);
@@ -197,6 +197,7 @@ private:
     AVHWDeviceType m_HwDeviceType;
 
 #ifdef Q_OS_DARWIN
+    static uint64_t coreAnimationTimeNs();
     std::unique_ptr<MetalVulkanTextureFactory> m_MetalTextureFactory;
 #endif
 
@@ -333,7 +334,7 @@ private:
     VrrPresentFeedback m_VrrGpuReadyFeedback;
     uint64_t m_PresentationId = 0;
     bool m_LoggedPresentationFeedback = false;
-#if defined(Q_OS_LINUX) || defined(Q_OS_WIN)
+#if defined(Q_OS_LINUX) || defined(Q_OS_WIN) || defined(Q_OS_MACOS)
     std::unique_ptr<VulkanTiming> m_VulkanTiming;
 #endif
 #ifdef HAS_WAYLAND

@@ -92,6 +92,7 @@ inline std::string formatSptpLatency(const SptpLatencyTotals& totals)
     };
     append("OS display", totals.displayUs, totals.displaySamples);
     append("display (Gamescope est.)", totals.estimateUs, totals.estimateSamples);
+    append("display (MoltenVK est.)", totals.moltenVkEstimateUs, totals.moltenVkEstimateSamples);
     append("display (DXGI est.)", totals.dxgiEstimateUs, totals.dxgiEstimateSamples);
     if (const auto count = totals.dxgiRangeSamples) {
         // Round outwards. Neither endpoint is a point estimate.
