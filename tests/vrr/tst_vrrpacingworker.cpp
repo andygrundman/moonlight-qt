@@ -4794,6 +4794,108 @@ void runNamed(const char* name, Test test)
     std::fflush(stderr);
 }
 
+void testDxgiCaptureTiming()
+{
+    static bool delayed;
+    delayed = true;
+    const auto clock = [](PCLOCK_SYNC_STATS stats) {
+        stats->state = CLOCK_SYNC_STATE_SYNCED;
+        stats->uncertaintyNs = 100000;
+        return true;
+    };
+    const auto lookup = [](int frame, uint32_t rtp, uint64_t* capture) {
+        if (rtp != uint32_t(frame * 750)) return FRAME_TIMING_NONE;
+        *capture = uint64_t(frame) * 10000;
+        return frame == 2 && delayed ? FRAME_TIMING_ESTIMATED : FRAME_TIMING_EXACT;
+    };
+    CapturePresentationHistory history(nullptr, true);
+    expect(history.enableSptp(VrrNativePresentationBackend::Dxgi, lookup, clock), "DXGI enables SPTP");
+    VrrPresentFeedback f{};
+    f.nativeBackendValid = true;
+    f.nativeBackend = VrrNativePresentationBackend::Dxgi;
+    const auto submit = [&](int frame, uint32_t id, uint64_t periodNs) {
+        f.submissionIdValid = f.submissionTimeValid = f.presented = true;
+        f.submissionId = id;
+        f.submissionTimeUs = uint64_t(frame) * 10000 + 4000;
+        f.captureFixedPeriodNs = periodNs;
+        history.recordFeedback(f, 0, 0, f.submissionTimeUs + 2000, 0,
+                               {frame, uint32_t(frame * 750), true});
+        f.presented = false;
+    };
+    const auto report = [&](uint32_t id, uint64_t anchor, uint32_t present, uint32_t sync, uint64_t poll) {
+        f.latchSampleValid = f.latchQpcCorrelationValid = true;
+        f.latchRawSyncQpcFrequency = 10000000;
+        f.latchTimeKind = Vrr13::PresentationTimeKind::RefreshReference;
+        f.latchSubmissionId = id;
+        f.latchTimeUs = anchor;
+        f.latchPresentRefreshSequence = present;
+        f.latchRefreshSequence = sync;
+        f.captureDxgiObservedUs = poll;
+    };
+
+    // Both the present ID and the refresh counter wrap. The reported image
+    // uses its own fixed period even though the next submission has none.
+    submit(1, UINT32_MAX, 8333333);
+    report(UINT32_MAX, 12000, 0, UINT32_MAX, 25000);
+    submit(2, 0, 0);
+    const auto first = history.sptpTotals(27000);
+    expect(first.dxgiEstimateSamples == 1 && first.dxgiEstimateUs == 10333 && first.samples() == 1,
+           "DXGI projects a delayed fixed-refresh ID rather than using raw QPC");
+
+    report(0, 12000, 1, UINT32_MAX, 33000);
+    submit(3, 1, 8333333);
+    f.captureDxgiObservedUs = 39000;
+    history.recordFeedback(f, 0, 0, 40000);
+    expect(history.sptpTotals(41000).samples() == 1, "estimated capture must wait");
+    delayed = false;
+    const auto second = history.sptpTotals(60000);
+    expect(second.dxgiRangeSamples == 1 && second.dxgiLowUs == 3859 && second.dxgiHighUs == 13141 &&
+           second.samples() == 2, "VRR uses Present entry and first matching poll plus clock allowance");
+    SptpLatencyTotals window{};
+    window.add(second, first);
+    expect(PerformanceStats::formatSptpLatency(window) ==
+           "SPTP capture to display (DXGI): mean 3.85-13.15 ms (1 frame)\n",
+           "window delta keeps outward-rounded DXGI bounds separate");
+
+    report(1, 61000, 3, 2, 62000); // Projected refresh is after the poll.
+    history.recordFeedback(f, 0, 0, 63000);
+    expect(history.sptpTotals(64000).samples() == 2, "reject impossible DXGI projection");
+    report(1, 43333, 1, 2, 65000);
+    history.recordFeedback(f, 0, 0, 66000);
+    const auto third = history.sptpTotals(67000);
+    expect(third.dxgiEstimateSamples == 2 && third.dxgiEstimateUs == 15333 &&
+           !third.displaySamples && !third.estimateSamples, "negative refresh distance is estimate only");
+    window.add(third, second);
+    expect(PerformanceStats::formatSptpLatency(window).find("display (DXGI est.): 5.00 ms") !=
+           std::string::npos, "DXGI projection is labeled separately from Gamescope");
+
+    f.latchSampleValid = false;
+    submit(7, 2, 0);
+    report(2, 80000, 3, 3, 82000);
+    f.frameStatsDisjoint = true;
+    history.recordFeedback(f, 0, 0, 83000);
+    f.frameStatsDisjoint = false;
+    history.recordFeedback(f, 0, 0, 84000);
+    f.latchSampleValid = false;
+    submit(9, 1, 0);
+    report(1, 100000, 4, 4, 101000);
+    f.latchQpcCorrelationValid = false;
+    history.recordFeedback(f, 0, 0, 102000);
+    report(1, 195000, 5, 5, 196000);
+    history.recordFeedback(f, 0, 0, 197000);
+    expect(history.sptpTotals(198000).samples() == 3,
+           "disjoint history, invalid correlation and stale polls cannot contribute");
+    f.latchSampleValid = false;
+    submit(20, 2, 0);
+    submit(21, 2, 0); // Stale GetLastPresentCount must not overwrite frame 20.
+    report(2, 210000, 7, 7, 216000);
+    history.recordFeedback(f, 0, 0, 217000);
+    history.recordFeedback(f, 0, 0, 218000);
+    const auto final = history.sptpTotals(219000);
+    expect(final.dxgiRangeSamples == 2 && final.dxgiHighUs - third.dxgiHighUs == 16118,
+           "repeated present IDs and reports count once against the original submission");
+}
+
 void testCompositionCaptureTiming()
 {
     using Backend = VrrNativePresentationBackend;
@@ -4811,9 +4913,8 @@ void testCompositionCaptureTiming()
     };
     // No legacy host clock is required for SPTP.
     CapturePresentationHistory history(nullptr, true);
-    expect(!history.enableSptp(Backend::Dxgi, lookup, clock) &&
-           !history.enableSptp(Backend::Unknown, lookup, clock),
-           "DXGI fallback and unsupported presenters leave SPTP disabled");
+    expect(!history.enableSptp(Backend::Unknown, lookup, clock),
+           "unsupported presenters leave SPTP disabled");
     expect(history.enableSptp(Backend::Composition, lookup, clock), "Composition enables SPTP");
 
     VrrPresentFeedback submit{};
@@ -4938,7 +5039,12 @@ void testVulkanCaptureTiming()
     totals = history.sptpTotals(160000);
     expect(totals.displayUs == 9000 && totals.displaySamples == 1 && totals.estimateSamples == 1,
            "late exact capture is paired by ID and counted once");
-    expect(PerformanceStats::formatSptpLatency(9000, 1, 14000, 2) ==
+    SptpLatencyTotals mixed{};
+    mixed.displayUs = 9000;
+    mixed.displaySamples = 1;
+    mixed.estimateUs = 14000;
+    mixed.estimateSamples = 2;
+    expect(PerformanceStats::formatSptpLatency(mixed) ==
            "SPTP capture to OS display: 9.00 ms avg (1 frame)\n"
            "SPTP capture to display (Gamescope est.): 7.00 ms avg (2 frames)\n",
            "display events and estimates use separate denominators");
@@ -4997,6 +5103,7 @@ int main()
 {
     runNamed("testVulkanCaptureTiming()", testVulkanCaptureTiming);
     runNamed("testCompositionCaptureTiming()", testCompositionCaptureTiming);
+    runNamed("testDxgiCaptureTiming()", testDxgiCaptureTiming);
     runNamed("testReceiveDeadlineMath()", [&] { testReceiveDeadlineMath(); });
     Vrr13::ReadinessWindow averageWindow;
     averageWindow.record(1000000, 500, false);

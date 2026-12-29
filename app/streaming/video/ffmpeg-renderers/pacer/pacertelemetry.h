@@ -24,7 +24,7 @@
 // state always describe one coherent publication.
 struct PacerTelemetrySnapshot {
     uint64_t sequence = 0;
-    PresentTracker::Totals sptp;
+    PresentTracker::Totals sptp{};
 
     uint64_t renderedFrames = 0;
     uint64_t pacerDroppedFrames = 0;
@@ -137,7 +137,8 @@ public:
                     decltype(&LiGetClockSyncStats) clock)
     {
         if (backend != VrrNativePresentationBackend::Vulkan &&
-                backend != VrrNativePresentationBackend::Composition) return false;
+                backend != VrrNativePresentationBackend::Composition &&
+                backend != VrrNativePresentationBackend::Dxgi) return false;
         m_SptpBackend = backend;
         m_Tracker = std::make_unique<PresentTracker>(lookup, clock);
         return true;
@@ -253,6 +254,14 @@ public:
             if (m_Closed || (epoch && epoch != m_Epoch)) return;
             if (feedback.captureTimingDiscontinuity) {
                 m_Tracker->reset();
+            }
+            else if (m_SptpBackend == VrrNativePresentationBackend::Dxgi) {
+                // Keep the legacy row's observation boundary unchanged.
+                auto report = event;
+                if (feedback.captureDxgiObservedUs && feedback.captureDxgiObservedUs <= observedUs)
+                    report.refreshObservedUs = feedback.captureDxgiObservedUs;
+                m_Tracker->recordDxgi(report, identity, feedback.captureFixedPeriodNs);
+                m_Tracker->processPending(observedUs);
             }
             else {
                 if (event.submitted && event.idValid)

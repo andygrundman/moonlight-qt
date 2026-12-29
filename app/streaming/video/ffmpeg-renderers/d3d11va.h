@@ -37,7 +37,7 @@ public:
     void renderFrameWithCaptureTiming(AVFrame* frame, const CapturePresentObserver& observer) override;
     VrrNativePresentationBackend sptpBackend() const override {
         return m_CompositionPresenter.active() ? VrrNativePresentationBackend::Composition :
-                                                 VrrNativePresentationBackend::Unknown;
+                                                 VrrNativePresentationBackend::Dxgi;
     }
     virtual IVrrFramePresenter* getVrrFramePresenter() override;
 

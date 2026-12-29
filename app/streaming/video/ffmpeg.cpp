@@ -1060,10 +1060,7 @@ void FFmpegVideoDecoder::addVideoStats(VIDEO_STATS& src, VIDEO_STATS& dst)
     dst.totalClientProcessingTimeUs += src.totalClientProcessingTimeUs;
     dst.totalQueuePacingTimeUs += src.totalQueuePacingTimeUs;
     dst.totalRenderingTimeUs += src.totalRenderingTimeUs;
-    dst.sptpDisplayUs += src.sptpDisplayUs;
-    dst.sptpDisplaySamples += src.sptpDisplaySamples;
-    dst.sptpEstimateUs += src.sptpEstimateUs;
-    dst.sptpEstimateSamples += src.sptpEstimateSamples;
+    dst.sptp.add(src.sptp);
 
     if (dst.minHostProcessingLatency == 0) {
         dst.minHostProcessingLatency = src.minHostProcessingLatency;
@@ -1111,8 +1108,7 @@ void FFmpegVideoDecoder::syncPacerTelemetry()
     const auto& timing = snapshot.sptp;
     const auto& previous = m_LastPacerTelemetry.sptp;
     if (snapshot.sequence == m_LastPacerTelemetry.sequence &&
-            timing.displaySamples == previous.displaySamples &&
-            timing.estimateSamples == previous.estimateSamples) {
+            timing.samples() == previous.samples()) {
         return;
     }
 
@@ -1134,10 +1130,7 @@ void FFmpegVideoDecoder::syncPacerTelemetry()
     m_ActiveWndVideoStats.totalQueuePacingTimeUs +=
         delta(snapshot.totalQueuePacingTimeUs,
               m_LastPacerTelemetry.totalQueuePacingTimeUs);
-    m_ActiveWndVideoStats.sptpDisplayUs += delta(timing.displayUs, previous.displayUs);
-    m_ActiveWndVideoStats.sptpDisplaySamples += delta(timing.displaySamples, previous.displaySamples);
-    m_ActiveWndVideoStats.sptpEstimateUs += delta(timing.estimateUs, previous.estimateUs);
-    m_ActiveWndVideoStats.sptpEstimateSamples += delta(timing.estimateSamples, previous.estimateSamples);
+    m_ActiveWndVideoStats.sptp.add(timing, previous);
     m_ActiveWndVideoStats.totalRenderingTimeUs +=
         delta(snapshot.totalRenderingTimeUs,
               m_LastPacerTelemetry.totalRenderingTimeUs);
@@ -1276,9 +1269,8 @@ void FFmpegVideoDecoder::stringifyVideoStats(VIDEO_STATS& stats, char* output, i
             stats.totalClientProcessingTimeUs / (stats.renderedFrames * 1000.0));
     }
     auto footer = PerformanceStats::formatCaptureLatency(capture, pipelineMs, detailed);
-    if (m_TrackSptp || stats.sptpDisplaySamples || stats.sptpEstimateSamples) {
-        const auto extra = PerformanceStats::formatSptpLatency(stats.sptpDisplayUs, stats.sptpDisplaySamples,
-                                                               stats.sptpEstimateUs, stats.sptpEstimateSamples);
+    if (m_TrackSptp || stats.sptp.samples()) {
+        const auto extra = PerformanceStats::formatSptpLatency(stats.sptp);
         if (footer.size() + extra.size() < size_t(length)) footer += extra;
     }
     const int footerLength = static_cast<int>(footer.size());

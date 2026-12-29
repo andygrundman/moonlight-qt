@@ -232,6 +232,8 @@ struct VrrPresentFeedback {
     bool captureDisplayIsNested = false;
     // HUD only. Zero for VRR, immediate/tearing presents and unknown modes.
     uint64_t captureFixedPeriodNs = 0;
+    // First client timestamp after GetFrameStatistics returned this report.
+    uint64_t captureDxgiObservedUs = 0;
     // Capture HUD observations only. Never route them into pacing decisions.
     struct CapturePrediction {
         uint64_t submissionId = 0, timeUs = 0, uncertaintyUs = 0;

@@ -134,8 +134,7 @@ public:
                 // With variable refresh or tearing the ID still proves the
                 // image arrived between Present entry and this successful
                 // poll. Store the first bound only, never a made-up midpoint.
-                if (event.refreshObservedUs >= sample.submissionUs &&
-                        event.refreshObservedUs - sample.submissionUs <= MaxReportAgeUs) {
+                if (freshDxgiReport(event.refreshObservedUs, sample.submissionUs)) {
                     sample.displayObservedUs = event.refreshObservedUs;
                     sample.displayKind = PresentationTimeKind::DisplayEstimate;
                 }
@@ -244,6 +243,13 @@ private:
     // Keep the full five seconds at the CLI's 480 FPS limit.
     static constexpr size_t Capacity = 2560;
 
+public:
+    // Both capture clocks use the same DXGI evidence and rejection rules.
+    static bool freshDxgiReport(uint64_t observedUs, uint64_t submitUs)
+    {
+        return observedUs >= submitUs && observedUs - submitUs <= MaxReportAgeUs;
+    }
+
     static uint64_t projectRefresh(const Overlay::TimingGraphInput& event,
                                    uint64_t submitUs, uint64_t periodNs)
     {
@@ -251,7 +257,7 @@ private:
         const auto anchor = event.refreshTimeUs;
         if (!periodNs || periodNs > MaxReportAgeUs * 1000 || !anchor ||
                 observed < anchor || observed - anchor > MaxReportAgeUs ||
-                observed < submitUs || observed - submitUs > MaxReportAgeUs) return 0;
+                !freshDxgiReport(observed, submitUs)) return 0;
 
         // Unwrap just the short signed 32-bit refresh distance. Reject a
         // stale or impossible projection rather than clamping it to the poll.
@@ -263,6 +269,7 @@ private:
         return refresh >= submitUs ? refresh : 0;
     }
 
+private:
     static uint64_t addSaturating(uint64_t a, uint64_t b)
     {
         return a + (std::min)(b, (std::numeric_limits<uint64_t>::max)() - a);

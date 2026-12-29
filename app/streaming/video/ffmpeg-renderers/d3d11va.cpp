@@ -3616,8 +3616,9 @@ void D3D11VARenderer::queryDxgiPresentation(VrrPresentFeedback& feedback, bool c
     }
     const HRESULT frameStatsResult =
         m_SwapChain->GetFrameStatistics(&frameStats);
+    feedback.captureDxgiObservedUs = LiGetMicroseconds();
     if (collectDiagnostics) {
-        feedback.frameStatsQueryEndUs = LiGetMicroseconds();
+        feedback.frameStatsQueryEndUs = feedback.captureDxgiObservedUs;
     }
     feedback.frameStatsQueryResultValid = true;
     feedback.frameStatsQueryResult =

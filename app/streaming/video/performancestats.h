@@ -2,6 +2,9 @@
 
 #include "ffmpeg-renderers/pacer/capturelatency.h"
 
+#include "sptplatency.h"
+
+#include <cmath>
 #include <cstdio>
 #include <optional>
 #include <string>
@@ -76,8 +79,7 @@ inline const char* captureEndpoint(const CaptureLatencyStats& capture)
     }
 }
 
-inline std::string formatSptpLatency(uint64_t displayUs, uint64_t displaySamples,
-                                     uint64_t estimateUs, uint64_t estimateSamples)
+inline std::string formatSptpLatency(const SptpLatencyTotals& totals)
 {
     std::string result;
     const auto append = [&](const char* endpoint, uint64_t totalUs, uint64_t samples) {
@@ -88,8 +90,18 @@ inline std::string formatSptpLatency(uint64_t displayUs, uint64_t displaySamples
                       samples == 1 ? "frame" : "frames");
         result += line;
     };
-    append("OS display", displayUs, displaySamples);
-    append("display (Gamescope est.)", estimateUs, estimateSamples);
+    append("OS display", totals.displayUs, totals.displaySamples);
+    append("display (Gamescope est.)", totals.estimateUs, totals.estimateSamples);
+    append("display (DXGI est.)", totals.dxgiEstimateUs, totals.dxgiEstimateSamples);
+    if (const auto count = totals.dxgiRangeSamples) {
+        // Round outwards. Neither endpoint is a point estimate.
+        char line[128];
+        std::snprintf(line, sizeof(line), "SPTP capture to display (DXGI): mean %.2f-%.2f ms (%llu %s)\n",
+                      std::floor(totals.dxgiLowUs / (10.0 * count)) / 100.0,
+                      std::ceil(totals.dxgiHighUs / (10.0 * count)) / 100.0,
+                      static_cast<unsigned long long>(count), count == 1 ? "frame" : "frames");
+        result += line;
+    }
     return result.empty() ? "SPTP capture to display: N/A\n" : result;
 }
 

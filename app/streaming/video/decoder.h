@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Limelight.h>
+#include "sptplatency.h"
 #include "SDL_compat.h"
 #include "settings/streamingpreferences.h"
 #include "ffmpeg-renderers/pacer/vrr/readinesswindow.h"
@@ -72,9 +73,7 @@ typedef struct _VIDEO_STATS {
     uint64_t totalDecodeQueueTimeUs;           // high-res (1us), part of totalDecodeTimeUs
     uint64_t totalClientProcessingTimeUs;      // high-res (1us)
     uint64_t totalQueuePacingTimeUs;           // high-res (1us)
-    // Only matched SPTP captures count. Keep predicted scanout separate.
-    uint64_t sptpDisplayUs, sptpDisplaySamples;
-    uint64_t sptpEstimateUs, sptpEstimateSamples;
+    SptpLatencyTotals sptp;
     uint64_t totalRenderingTimeUs;             // high-res (1us)
     uint32_t lastRtt;                          // low-res from enet (1ms)
     uint32_t lastRttVariance;                  // low-res from enet (1ms)

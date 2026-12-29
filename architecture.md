@@ -14,8 +14,8 @@ refreshes and the controller plans whole refreshes (section 9.1). V-Sync off
 presents at the buffered source deadline. The VRR setting also selects the
 below-refresh maximum FPS preset. Ultra Low Latency requests a qualified native
 presenter independently. The original latency HUD sections reflect the M6 changes on
-top of `61cff94a`. The D3D11 Composition SPTP integration extends the Vulkan
-comparison in `adb08733` with common-c `8686ec1b`.
+top of `61cff94a`. The DXGI SPTP integration extends the Vulkan and D3D11
+Composition comparison in `cba233b8` with common-c `8686ec1b`.
 The original Valve Steam Link SLVideo decoder owns its own external presentation.
 The opt-in Windows Composition gap refresh uses first-packet RTP timing and
 verified independent-flip feedback as described in section 10.4.
@@ -156,8 +156,8 @@ Unless capture timing is disabled, a nonzero port enables SPTP and requests
 every frame's capture timestamp (`frameTimingIntervalMs = 1`). This negotiation
 precedes final renderer selection. After any startup fallback, the pacer enables
 [PresentTracker](app/streaming/video/ffmpeg-renderers/pacer/presenttracker.h)
-only for Linux Vulkan or active Windows D3D11 Composition. It accepts feedback
-only from the selected presenter. DXGI and Windows Vulkan have no SPTP row.
+only for Linux Vulkan or Windows D3D11 (Composition or DXGI). It accepts
+feedback only from the selected presenter. Windows Vulkan has no SPTP row.
 This path works independently of the legacy capture header and clock.
 Common-c converts the host's monotonic nanoseconds to client microseconds
 using its SPTP offset and drift estimate. Frame timing packets arrive separately
@@ -1567,6 +1567,21 @@ interval. The HUD shows ranges without assigning a midpoint. Quantile bounds
 sort the lower and upper endpoints independently, accounting for capture clock
 uncertainty. Detailed fixed-refresh stats include these bounds and match counts.
 With no ID match the HUD cannot infer a display time from a QPC sample alone.
+
+The SPTP observer uses the same DXGI refresh projection and 100 ms report
+age limit. It retains the period qualified at submission, since the poll can
+describe an older frame. It extends the 32-bit present ID across wrap, ignores
+duplicate submissions and clears pending matches on disjoint statistics.
+For synchronized fixed refresh it reports the mean projected capture-to-display
+latency as a DXGI estimate. For VRR, tearing or an unknown period, it bounds
+each sample by Present entry and the first qualifying matching post-Present
+poll. The upper endpoint uses the client clock immediately after the statistics
+query, even when the exact host capture arrives later. The bounds include
+SPTP uncertainty, drift back to capture and microsecond quantization. The
+HUD averages the lower and upper endpoints separately and rounds outwards.
+This interval bounds the mean for matched frames. It is neither a percentile
+range nor evidence of changes in source cadence. Estimates and bounds each
+have their own count and neither enters measured display-event statistics.
 
 The frametime graph marks a VRR18 client hitch with a red X in the submission
 lane when both frames had timely input and their scored interval stretches
