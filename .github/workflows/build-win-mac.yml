@@ -18,6 +18,10 @@ on:
         required: false
         type: boolean
         default: true
+      upload_test_packages:
+        description: Make test packages available before the diagnostics suite
+        type: boolean
+        default: false
   workflow_dispatch:
     inputs:
       ci_version:
@@ -119,6 +123,17 @@ jobs:
           scripts\build-arch.bat Release x64
         env:
           QT_PATH: ${{ github.workspace }}\..\Qt\${{ matrix.qt_version }}\msvc2022_64\bin
+
+      # build-arch produces the base portable ZIP. The release ZIP below
+      # is rebuilt later with the replay tools after diagnostics pass.
+      - name: Upload Windows x64 test package
+        if: runner.os == 'Windows' && inputs.upload_test_packages
+        uses: actions/upload-artifact@v6
+        with:
+          name: Moonlight-Test-Windows-x64-${{ env.CI_VERSION }}
+          path: build/installer-x64-release/MoonlightPortable-x64-${{ env.CI_VERSION }}.zip
+          compression-level: 0
+          if-no-files-found: error
 
       - name: Build VRR diagnostics (Windows x64)
         if: runner.os == 'Windows'
@@ -309,51 +324,6 @@ jobs:
             bash scripts/generate-dmg.sh Release
           }
 
-      - name: Test macOS updater and display timing
-        if: runner.os == 'macOS'
-        timeout-minutes: 10
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p build/tests-updates build/tests-timing
-          (cd build/tests-updates && qmake ../../tests/updates/updates.pro CONFIG+=release && make -j2 && ./tst_autoupdatechecker)
-          (cd build/tests-timing && qmake ../../tests/vrr/macdisplaytiming.pro CONFIG+=release && make -j2 && ./tst_macdisplaytiming)
-
-      # Compiling the test tree can take nine minutes on Intel. Give the
-      # suites their full timeout even when the build runs slowly.
-      - name: Build macOS VRR diagnostics and settings tests
-        if: runner.os == 'macOS'
-        timeout-minutes: 15
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p build/tests-macos
-          cd build/tests-macos
-          qmake ../../tests/tests.pro CONFIG+=tests CONFIG+=release QMAKE_APPLE_DEVICE_ARCHS="$(uname -m)"
-          make -j2
-
-      - name: Test macOS VRR diagnostics and settings
-        if: runner.os == 'macOS'
-        timeout-minutes: 10
-        shell: bash
-        env:
-          DYLD_LIBRARY_PATH: ${{ github.workspace }}/libs/mac/lib
-          QT_QPA_PLATFORM: offscreen
-        run: |
-          set -euo pipefail
-          build/tests-macos/vrr/tst_vrrtimingcontroller
-          build/tests-macos/vrr/tst_vrrratepolicy
-          build/tests-macos/vrr/tst_vrrreplayconfig
-          build/tests-macos/vrr/tst_vrrrenderpolicy
-          build/tests-macos/haptics/tst_dualsensehaptics
-          build/tests-macos/input/tst_toleranceinput
-          build/tests-macos/qml/tst_controllernavigation
-          build/tests-macos/qml/tst_calibrationhosts
-          build/tests-macos/pyrowave/tst_pyrowavesdp
-          build/tests-macos/pyrowave/tst_pyrowaveframing
-          build/tests-macos/pyrowave/tst_pyrowavelinkpolicy
-          build/tests-macos/pyrowave/tst_pyrowaveudpaddress
-
       - name: Verify universal macOS DMG
         if: runner.os == 'macOS'
         timeout-minutes: 5
@@ -396,6 +366,63 @@ jobs:
           test -z "${SIGNING_IDENTITY:-}"
           test -z "${NOTARY_KEYCHAIN_PROFILE:-}"
           echo 'Universal x86_64/arm64 DMG identity verified; no Developer ID signing or notarization requested.'
+
+      - name: Upload universal macOS test package
+        if: runner.os == 'macOS' && inputs.upload_test_packages
+        uses: actions/upload-artifact@v6
+        with:
+          name: Moonlight-Test-macOS-universal-${{ env.CI_VERSION }}
+          path: build/installer-Release/Moonlight-${{ env.CI_VERSION }}.dmg
+          compression-level: 0
+          if-no-files-found: error
+
+      - name: Test macOS updater and display timing
+        if: runner.os == 'macOS'
+        timeout-minutes: 10
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p build/tests-updates build/tests-timing
+          (cd build/tests-updates && qmake ../../tests/updates/updates.pro CONFIG+=release && make -j2 && ./tst_autoupdatechecker)
+          (cd build/tests-timing && qmake ../../tests/vrr/macdisplaytiming.pro CONFIG+=release && make -j2 && ./tst_macdisplaytiming)
+
+      # Compiling the test tree can take nine minutes on Intel. Give the
+      # suites their full timeout even when the build runs slowly.
+      - name: Build macOS VRR diagnostics and settings tests
+        if: runner.os == 'macOS'
+        timeout-minutes: 15
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p build/tests-macos
+          cd build/tests-macos
+          qmake ../../tests/tests.pro CONFIG+=tests CONFIG+=release QMAKE_APPLE_DEVICE_ARCHS="$(uname -m)"
+          make -j2
+
+      - name: Test macOS VRR diagnostics and settings
+        if: runner.os == 'macOS'
+        timeout-minutes: 10
+        shell: bash
+        env:
+          DYLD_LIBRARY_PATH: ${{ github.workspace }}/libs/mac/lib
+          QT_QPA_PLATFORM: offscreen
+          # Match QQuickStyle::setStyle in app/main.cpp for focus and popup tests.
+          QT_QUICK_CONTROLS_STYLE: Material
+          QT_QUICK_BACKEND: software
+        run: |
+          set -euo pipefail
+          build/tests-macos/vrr/tst_vrrtimingcontroller
+          build/tests-macos/vrr/tst_vrrratepolicy
+          build/tests-macos/vrr/tst_vrrreplayconfig
+          build/tests-macos/vrr/tst_vrrrenderpolicy
+          build/tests-macos/haptics/tst_dualsensehaptics
+          build/tests-macos/input/tst_toleranceinput
+          build/tests-macos/qml/tst_controllernavigation
+          build/tests-macos/qml/tst_calibrationhosts
+          build/tests-macos/pyrowave/tst_pyrowavesdp
+          build/tests-macos/pyrowave/tst_pyrowaveframing
+          build/tests-macos/pyrowave/tst_pyrowavelinkpolicy
+          build/tests-macos/pyrowave/tst_pyrowaveudpaddress
 
       - name: Stage Windows installer bundle
         if: runner.os == 'Windows'
@@ -460,7 +487,7 @@ jobs:
 
       - name: Upload Binaries (macOS)
         uses: actions/upload-artifact@v6
-        if: runner.os == 'macOS'
+        if: runner.os == 'macOS' && !inputs.upload_test_packages
         with:
           name: Moonlight-${{ runner.os }}-${{ env.CI_VERSION }}
           path: build/installer-Release/*.dmg

@@ -74,3 +74,4 @@ jobs:
     uses: ./.github/workflows/build-win-mac.yml
     with:
       ci_version: ${{ needs.setup.outputs.ci_version }}
+      upload_test_packages: ${{ github.event_name == 'push' && github.ref == 'refs/heads/andyg.sptp-clock-sync-nonary-qt' }}

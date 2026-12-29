@@ -13,6 +13,8 @@ CONNECTION_LISTENER_CALLBACKS ListenerCallbacks;
 DECODER_RENDERER_CALLBACKS VideoCallbacks;
 AUDIO_RENDERER_CALLBACKS AudioCallbacks;
 ConnListenerControllerSpeakerPcm ControllerSpeakerPcmCallback;
+ConnListenerDualSenseOutput DualSenseOutputCallback;
+bool ControllerMicEnabled;
 int NegotiatedVideoFormat;
 struct sockaddr_storage RemoteAddr;
 uint16_t RtspPortNumber = 48010;
