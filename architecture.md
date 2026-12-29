@@ -14,8 +14,8 @@ refreshes and the controller plans whole refreshes (section 9.1). V-Sync off
 presents at the buffered source deadline. The VRR setting also selects the
 below-refresh maximum FPS preset. Ultra Low Latency requests a qualified native
 presenter independently. The original latency HUD sections reflect the M6 changes on
-top of `61cff94a`. The Vulkan SPTP comparison uses the application at
-`d3c96b9f` with common-c `99b043cb` and the integration described below.
+top of `61cff94a`. The D3D11 Composition SPTP integration extends the Vulkan
+comparison in `adb08733` with common-c `8686ec1b`.
 The original Valve Steam Link SLVideo decoder owns its own external presentation.
 The opt-in Windows Composition gap refresh uses first-packet RTP timing and
 verified independent-flip feedback as described in section 10.4.
@@ -151,11 +151,13 @@ decode result with the metadata only when it queues an output. The presentation
 history tracks successful native submissions by ID and drops duplicate host
 captures, unmatched events, and retired clock or display epochs.
 
-Linux builds with Vulkan support also read `SptpPort` from server info.
+Linux Vulkan and Windows FFmpeg builds also read `SptpPort` from server info.
 Unless capture timing is disabled, a nonzero port enables SPTP and requests
 every frame's capture timestamp (`frameTimingIntervalMs = 1`). This negotiation
-precedes final renderer selection. Only the Vulkan frontend creates the
-[PresentTracker](app/streaming/video/ffmpeg-renderers/pacer/presenttracker.h).
+precedes final renderer selection. After any startup fallback, the pacer enables
+[PresentTracker](app/streaming/video/ffmpeg-renderers/pacer/presenttracker.h)
+only for Linux Vulkan or active Windows D3D11 Composition. It accepts feedback
+only from the selected presenter. DXGI and Windows Vulkan have no SPTP row.
 This path works independently of the legacy capture header and clock.
 Common-c converts the host's monotonic nanoseconds to client microseconds
 using its SPTP offset and drift estimate. Frame timing packets arrive separately
@@ -1702,6 +1704,15 @@ skipped/canceled counts distinguish acceptance from display. The raw
 `native_displayed_duration_100ns` field is Windows' `GetPresentDuration()` value:
 the driver-approved custom refresh duration, not measured image residency or
 proof that the image remained visible for that long.
+
+For the SPTP comparison, both buffered and adaptive D3D11 use the matched
+independent-flip time minus the exact host capture converted to client time.
+A newer flip retires lower IDs without a display report, including skipped
+or canceled presents. Earlier verified flips still awaiting capture metadata
+remain eligible for up to one second from submission. A queued status, target,
+gap refresh or DXGI refresh reference contributes no latency sample. Without
+verified matches the active Composition row reads `N/A`. The existing latency
+row keeps its own clock and sample window.
 
 An independent flip can precede its target. Before the next scheduling decision
 the worker can read the last content ID's matched display timestamp without

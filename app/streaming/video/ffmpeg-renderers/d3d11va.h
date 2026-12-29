@@ -35,6 +35,10 @@ public:
     virtual bool prepareDecoderContextInGetFormat(AVCodecContext* context, AVPixelFormat pixelFormat) override;
     virtual void renderFrame(AVFrame* frame) override;
     void renderFrameWithCaptureTiming(AVFrame* frame, const CapturePresentObserver& observer) override;
+    VrrNativePresentationBackend sptpBackend() const override {
+        return m_CompositionPresenter.active() ? VrrNativePresentationBackend::Composition :
+                                                 VrrNativePresentationBackend::Unknown;
+    }
     virtual IVrrFramePresenter* getVrrFramePresenter() override;
 
     // DXGI can switch to interval one; composition always provides native

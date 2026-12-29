@@ -679,9 +679,8 @@ bool FFmpegVideoDecoder::completeInitialization(const AVCodec* decoder, enum AVP
 
     // Don't bother initializing Pacer if we're not actually going to render
     if (testMode != TestMode::TestFrameOnly) {
-        m_TrackSptp = !m_TestOnly && Session::get() && Session::get()->frameTimingRequested() &&
-            m_FrontendRenderer->getRendererType() == IFFmpegRenderer::RendererType::Vulkan;
-        m_Pacer = new Pacer(m_FrontendRenderer, m_TrackSptp);
+        const bool requestSptp = !m_TestOnly && Session::get() && Session::get()->frameTimingRequested();
+        m_Pacer = new Pacer(m_FrontendRenderer);
         if (!m_Pacer->initialize(params->window, params->frameRate,
                                  params->enableVsync,
                                  params->enableVrr,
@@ -693,9 +692,10 @@ bool FFmpegVideoDecoder::completeInitialization(const AVCodec* decoder, enum AVP
                                      .arg(m_FrontendRenderer->getCalibrationIdentity())
                                      .arg(decoder != nullptr ? decoder->name : "pyrowave"),
                                  params->vrrLatencyMode, params->vrrTimingOptions,
-                                 params->vrrDisplay)) {
+                                 params->vrrDisplay, requestSptp)) {
             return false;
         }
+        m_TrackSptp = m_Pacer->tracksSptp();
     }
 
     // PyroWave decodes without FFmpeg; its decoder is already initialized

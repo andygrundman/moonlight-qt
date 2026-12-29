@@ -4794,6 +4794,91 @@ void runNamed(const char* name, Test test)
     std::fflush(stderr);
 }
 
+void testCompositionCaptureTiming()
+{
+    using Backend = VrrNativePresentationBackend;
+    using Kind = Vrr13::PresentationTimeKind;
+    static bool firstReady;
+    firstReady = false;
+    const auto clock = [](PCLOCK_SYNC_STATS stats) {
+        stats->state = CLOCK_SYNC_STATE_SYNCED;
+        return true;
+    };
+    const auto lookup = [](int frame, uint32_t rtp, uint64_t* us) {
+        if (rtp != uint32_t(frame * 750) || (frame == 1 && !firstReady)) return FRAME_TIMING_NONE;
+        *us = uint64_t(frame) * 10000;
+        return FRAME_TIMING_EXACT;
+    };
+    // No legacy host clock is required for SPTP.
+    CapturePresentationHistory history(nullptr, true);
+    expect(!history.enableSptp(Backend::Dxgi, lookup, clock) &&
+           !history.enableSptp(Backend::Unknown, lookup, clock),
+           "DXGI fallback and unsupported presenters leave SPTP disabled");
+    expect(history.enableSptp(Backend::Composition, lookup, clock), "Composition enables SPTP");
+
+    VrrPresentFeedback submit{};
+    submit.nativeBackend = Backend::Composition;
+    submit.nativeBackendValid = submit.presented = submit.submissionIdValid = submit.submissionTimeValid = true;
+    const auto present = [&](int frame) {
+        submit.submissionId = 100 + frame;
+        submit.submissionTimeUs = frame * 10000 + 3000;
+        history.recordFeedback(submit, 0, submit.submissionTimeUs - 1000,
+                               submit.submissionTimeUs + 100, 0, {frame, uint32_t(frame * 750), true});
+    };
+    present(1);
+    present(2);
+    VrrPresentFeedback report{};
+    report.nativeBackendValid = report.latchSampleValid = true;
+    report.nativeBackend = Backend::Composition;
+    report.latchTimeKind = Kind::DisplayEvent;
+    report.latchSubmissionId = 101;
+    report.latchTimeUs = 19000;
+    history.recordFeedback(report, 0, 0, 24000);
+    present(3);
+
+    report.latchSubmissionId = 102;
+    report.latchTimeUs = 29000;
+    report.nativeBackend = Backend::Dxgi;
+    report.latchTimeKind = Kind::RefreshReference;
+    history.recordFeedback(report, 0, 0, 34000);
+    report.nativeBackend = Backend::Vulkan;
+    report.latchTimeKind = Kind::DisplayEvent;
+    history.recordFeedback(report, 0, 0, 34000);
+    report.nativeBackend = Backend::Composition;
+    report.latchTimeKind = Kind::DisplayEstimate;
+    history.recordFeedback(report, 0, 0, 34000);
+    report.latchTimeKind = Kind::DisplayEvent;
+    report.latchTimeUs = 40000;
+    history.recordFeedback(report, 0, 0, 34000);
+    auto totals = history.sptpTotals(41000);
+    expect(!totals.displaySamples && !totals.estimateSamples,
+           "refresh references, other presenters, predictions and future reports cannot count");
+
+    // ID 102 was skipped. A failed new submission can still report ID 103.
+    report.cancelled = true;
+    report.latchSubmissionId = 103;
+    report.latchTimeUs = 42000;
+    history.recordFeedback(report, 0, 0, 43000);
+    report.latchSubmissionId = 102;
+    report.latchTimeUs = 29000;
+    history.recordFeedback(report, 0, 0, 44000);
+    totals = history.sptpTotals(45000);
+    expect(totals.displaySamples == 1 && totals.displayUs == 12000,
+           "Composition retires skipped IDs and accepts earlier flips on failed presents");
+    firstReady = true;
+    totals = history.sptpTotals(150000);
+    expect(totals.displaySamples == 2 && totals.displayUs == 21000,
+           "an earlier verified flip survives until its exact capture arrives");
+    history.reset();
+    present(1);
+    report.latchSubmissionId = 101;
+    report.latchTimeUs = 20000;
+    history.recordFeedback(report, 0, 0, 25000, history.epoch());
+    totals = history.sptpTotals(26000);
+    expect(totals.displaySamples == 3 && totals.displayUs == 31000,
+           "a fresh Composition epoch can reuse IDs without losing cumulative totals");
+}
+
 void testVulkanCaptureTiming()
 {
     using Vrr13::PresentationTimeKind;
@@ -4820,7 +4905,9 @@ void testVulkanCaptureTiming()
         *value = {0, 100, 1};
         return true;
     };
-    CapturePresentationHistory history(legacy, false, std::make_unique<PresentTracker>(lookup, clock));
+    CapturePresentationHistory history(legacy);
+    expect(history.enableSptp(VrrNativePresentationBackend::Vulkan, lookup, clock),
+           "Vulkan enables SPTP timing");
     VrrPresentFeedback feedback{};
     feedback.nativeBackend = VrrNativePresentationBackend::Vulkan;
     feedback.nativeBackendValid = feedback.presented = feedback.submissionIdValid = true;
@@ -4909,6 +4996,7 @@ void testVulkanCaptureTiming()
 int main()
 {
     runNamed("testVulkanCaptureTiming()", testVulkanCaptureTiming);
+    runNamed("testCompositionCaptureTiming()", testCompositionCaptureTiming);
     runNamed("testReceiveDeadlineMath()", [&] { testReceiveDeadlineMath(); });
     Vrr13::ReadinessWindow averageWindow;
     averageWindow.record(1000000, 500, false);

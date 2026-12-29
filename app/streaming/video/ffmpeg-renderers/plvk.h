@@ -69,6 +69,11 @@ public:
     virtual bool prepareDecoderContext(AVCodecContext* context, AVDictionary** options) override;
     virtual void renderFrame(AVFrame* frame) override;
     void renderFrameWithCaptureTiming(AVFrame* frame, const CapturePresentObserver& observer) override;
+#ifdef Q_OS_LINUX
+    VrrNativePresentationBackend sptpBackend() const override {
+        return VrrNativePresentationBackend::Vulkan;
+    }
+#endif
     bool synchronizesBufferedPresentation(bool) const override {
         return m_VkPresentMode == VK_PRESENT_MODE_FIFO_KHR || m_VkPresentMode == VK_PRESENT_MODE_MAILBOX_KHR;
     }

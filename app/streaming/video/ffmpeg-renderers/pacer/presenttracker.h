@@ -28,7 +28,7 @@ public:
     void trackPresent(uint64_t id, FrameIdentity frame, uint64_t submittedUs)
     {
         if (!frame.valid || !submittedUs || !id) return;
-        // Vulkan IDs increase throughout the renderer lifetime.
+        // IDs increase within a presenter epoch.
         if (id <= m_LastId) return;
         m_LastId = id;
         auto& entry = m_Pending[id % Capacity];

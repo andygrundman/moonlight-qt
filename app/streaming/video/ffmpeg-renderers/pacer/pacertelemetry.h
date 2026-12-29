@@ -128,9 +128,20 @@ struct VrrTelemetrySample {
 class CapturePresentationHistory {
 public:
     using ClockReader = bool (*)(uint64_t, LI_CAPTURE_CLOCK_ESTIMATE*);
-    explicit CapturePresentationHistory(ClockReader clock, bool fromDecoderOutput = false,
-                                        std::unique_ptr<PresentTracker> tracker = {}) :
-        m_ReadClock(clock), m_FromDecoderOutput(fromDecoderOutput), m_Tracker(std::move(tracker)) {}
+    explicit CapturePresentationHistory(ClockReader clock, bool fromDecoderOutput = false) :
+        m_ReadClock(clock), m_FromDecoderOutput(fromDecoderOutput) {}
+
+    // Configure once before starting the worker. Present IDs are local to the
+    // selected presenter, so a fallback backend must never resolve them.
+    bool enableSptp(VrrNativePresentationBackend backend, decltype(&LiGetFrameCaptureTimeUs) lookup,
+                    decltype(&LiGetClockSyncStats) clock)
+    {
+        if (backend != VrrNativePresentationBackend::Vulkan &&
+                backend != VrrNativePresentationBackend::Composition) return false;
+        m_SptpBackend = backend;
+        m_Tracker = std::make_unique<PresentTracker>(lookup, clock);
+        return true;
+    }
 
     PresentTracker::Totals sptpTotals(uint64_t nowUs)
     {
@@ -235,10 +246,9 @@ public:
             event.displayId = feedback.latchSubmissionId;
             event.displayUs = feedback.latchTimeUs;
         }
-        // Consume the same validated Vulkan timestamps as the existing HUD.
+        // Consume the same validated native timestamps as the existing HUD.
         // A report can refer to a much earlier submission, even on a failed present.
-        if (m_Tracker && feedback.nativeBackendValid &&
-                feedback.nativeBackend == VrrNativePresentationBackend::Vulkan) {
+        if (m_Tracker && feedback.nativeBackendValid && feedback.nativeBackend == m_SptpBackend) {
             QMutexLocker lock(&m_Lock);
             if (m_Closed || (epoch && epoch != m_Epoch)) return;
             if (feedback.captureTimingDiscontinuity) {
@@ -247,10 +257,18 @@ public:
             else {
                 if (event.submitted && event.idValid)
                     m_Tracker->trackPresent(event.submissionId, identity, event.submissionUs);
-                if (event.displayValid && !feedback.captureDisplayIsNested)
+                const bool composition = m_SptpBackend == VrrNativePresentationBackend::Composition;
+                uint64_t discardThrough = feedback.captureDiscardThroughId;
+                if (event.displayValid && event.displayId && !feedback.captureDisplayIsNested &&
+                        (!composition || kind == PresentationTimeKind::DisplayEvent)) {
                     m_Tracker->notifyDisplayed(event.displayId, event.displayUs,
                                                kind == PresentationTimeKind::DisplayEstimate);
-                m_Tracker->processPending(observedUs, feedback.captureDiscardThroughId);
+                    // Composition emits strictly increasing independent-flip IDs.
+                    // Retire skipped IDs but preserve earlier displayed frames
+                    // still waiting for their host timestamp.
+                    if (composition) discardThrough = event.displayId - 1;
+                }
+                m_Tracker->processPending(observedUs, discardThrough);
             }
         }
         CaptureDisplayHints hints;
@@ -336,15 +354,15 @@ private:
     uint64_t m_ClockGeneration = 0, m_LastClockCaptureUs = 0;
     int64_t m_ClockOffsetUs = 0;
     CaptureLatency m_Latency;
+    VrrNativePresentationBackend m_SptpBackend = VrrNativePresentationBackend::Unknown;
     std::unique_ptr<PresentTracker> m_Tracker;
 };
 
 class PacerTelemetry {
 public:
-    explicit PacerTelemetry(CapturePresentationHistory::ClockReader clock = nullptr, bool fromDecoderOutput = false,
-                            std::unique_ptr<PresentTracker> tracker = {})
+    explicit PacerTelemetry(CapturePresentationHistory::ClockReader clock = nullptr, bool fromDecoderOutput = false)
         : m_CaptureHistory(clock ? std::make_shared<CapturePresentationHistory>(
-              clock, fromDecoderOutput, std::move(tracker)) : nullptr) {}
+              clock, fromDecoderOutput) : nullptr) {}
 
     Overlay::TimingGraphSnapshot timingGraphSnapshot(uint64_t atUs = 0) const
     {

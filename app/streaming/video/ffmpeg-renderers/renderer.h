@@ -168,6 +168,11 @@ public:
     virtual bool prepareDecoderContext(AVCodecContext* context, AVDictionary** options) = 0;
     virtual void renderFrame(AVFrame* frame) = 0;
 
+    // Queried after presenter selection, including any startup fallback.
+    virtual VrrNativePresentationBackend sptpBackend() const {
+        return VrrNativePresentationBackend::Unknown;
+    }
+
     // Renderers opt in only when they can report a successful native
     // submission. Asynchronous renderers may retain the observer.
     virtual void renderFrameWithCaptureTiming(AVFrame* frame, const CapturePresentObserver&) {

@@ -18,12 +18,14 @@ class VrrPacingWorker;
 class Pacer
 {
 public:
-    explicit Pacer(IFFmpegRenderer* renderer, bool trackSptp = false);
+    explicit Pacer(IFFmpegRenderer* renderer);
     ~Pacer();
     void shutdown();
     bool initialize(SDL_Window* window, int streamFps, bool vsync, bool nativePresentation,
                     int displayHz, bool framePacing, const QString& calibrationKey,
-                    int latencyMode, VrrTimingOptions timingOptions, bool vrrDisplay = false);
+                    int latencyMode, VrrTimingOptions timingOptions, bool vrrDisplay = false,
+                    bool requestSptp = false);
+    bool tracksSptp() const { return m_TracksSptp; }
     bool usesNativePresentation() const { return m_NativePresentation; }
     void renderOnMainThread();
     void notifyWindowChanged(PWINDOW_STATE_CHANGE_INFO info);
@@ -36,6 +38,7 @@ private:
     IFFmpegRenderer* m_Renderer;
     PacerTelemetry m_Telemetry;
     bool m_NativePresentation = false;
+    bool m_TracksSptp = false;
     std::unique_ptr<BufferedRendererPresenter> m_BufferedPresenter;
     std::unique_ptr<VrrPacingWorker> m_Worker;
 };

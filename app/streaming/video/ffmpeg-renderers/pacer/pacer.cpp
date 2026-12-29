@@ -122,11 +122,10 @@ private:
     VrrPresentFeedback m_Result;
 };
 
-Pacer::Pacer(IFFmpegRenderer* renderer, bool trackSptp) :
+Pacer::Pacer(IFFmpegRenderer* renderer) :
     m_Renderer(renderer),
     m_Telemetry(captureTimingRequested() ? LiGetCaptureClockEstimate : nullptr,
-                !LiIsCaptureTimingEnabled(),
-                trackSptp ? std::make_unique<PresentTracker>(LiGetFrameCaptureTimeUs, LiGetClockSyncStats) : nullptr) {}
+                !LiIsCaptureTimingEnabled()) {}
 
 Pacer::~Pacer() { shutdown(); }
 
@@ -162,7 +161,7 @@ void Pacer::renderOnMainThread()
 
 bool Pacer::initialize(SDL_Window* window, int streamFps, bool vsync, bool nativePresentation,
                        int displayHz, bool framePacing, const QString& calibrationKey,
-                       int latencyMode, VrrTimingOptions timingOptions, bool vrrDisplay)
+                       int latencyMode, VrrTimingOptions timingOptions, bool vrrDisplay, bool requestSptp)
 {
     vrrDisplay = vrrDisplay && vsync;
     auto presenter = nativePresentation ? m_Renderer->getVrrFramePresenter() : nullptr;
@@ -189,6 +188,10 @@ bool Pacer::initialize(SDL_Window* window, int streamFps, bool vsync, bool nativ
     config.fixedRefresh = vsync && !vrrDisplay;
     if (auto history = m_Telemetry.captureHistory().lock()) {
         history->setFixedRefresh(config.fixedRefresh ? config.displayRefreshHz : 0);
+        if (requestSptp) {
+            m_TracksSptp = history->enableSptp(m_Renderer->sptpBackend(),
+                                                LiGetFrameCaptureTimeUs, LiGetClockSyncStats);
+        }
     }
     config.allowTearing = vrrDisplay || !vsync;
     config.presentAtSourceDeadline = !vsync && !presenter->alwaysSynchronizesAdaptivePresent();
