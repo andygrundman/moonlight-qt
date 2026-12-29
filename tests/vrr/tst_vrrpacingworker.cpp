@@ -4650,7 +4650,8 @@ extern "C" uint64_t LiGetMicroseconds(void)
 
 void testReadinessWindow()
 {
-    Vrr13::ReadinessWindow window;
+    auto windowStorage = std::make_unique<Vrr13::ReadinessWindow>();
+    auto& window = *windowStorage;
     for (uint64_t late : {uint64_t(0), uint64_t(1000), uint64_t(2000), uint64_t(2001)})
         window.record(1000000, late, false);
     window.record(1000000, 0, true);
@@ -4662,7 +4663,8 @@ void testReadinessWindow()
     expect(result.samples == 5 && result.misses == 2 && result.over1ms == 2 &&
                result.over2ms == 1 && result.dropped == 1,
            "thresholded readiness must tolerate through 1 ms and sparse 1-2 ms misses");
-    Vrr13::ReadinessWindow prevalentSoft;
+    auto prevalentSoftStorage = std::make_unique<Vrr13::ReadinessWindow>();
+    auto& prevalentSoft = *prevalentSoftStorage;
     prevalentSoft.record(1000000, 1500, false);
     prevalentSoft.record(1000000, 1500, false);
     prevalentSoft.record(1000000, 0, false);
@@ -4794,6 +4796,8 @@ void runNamed(const char* name, Test test)
     std::fflush(stderr);
 }
 
+// Each capture history owns a 2,560-sample ring. Keep the fixtures on
+// the heap so the Vulkan cases can coexist on the Windows test stack.
 void testDxgiCaptureTiming()
 {
     static bool delayed;
@@ -4808,7 +4812,8 @@ void testDxgiCaptureTiming()
         *capture = uint64_t(frame) * 10000;
         return frame == 2 && delayed ? FRAME_TIMING_ESTIMATED : FRAME_TIMING_EXACT;
     };
-    CapturePresentationHistory history(nullptr, true);
+    auto historyStorage = std::make_unique<CapturePresentationHistory>(nullptr, true);
+    auto& history = *historyStorage;
     expect(history.enableSptp(VrrNativePresentationBackend::Dxgi, lookup, clock), "DXGI enables SPTP");
     VrrPresentFeedback f{};
     f.nativeBackendValid = true;
@@ -4912,7 +4917,8 @@ void testCompositionCaptureTiming()
         return FRAME_TIMING_EXACT;
     };
     // No legacy host clock is required for SPTP.
-    CapturePresentationHistory history(nullptr, true);
+    auto historyStorage = std::make_unique<CapturePresentationHistory>(nullptr, true);
+    auto& history = *historyStorage;
     expect(!history.enableSptp(Backend::Unknown, lookup, clock),
            "unsupported presenters leave SPTP disabled");
     expect(history.enableSptp(Backend::Composition, lookup, clock), "Composition enables SPTP");
@@ -4998,7 +5004,9 @@ void testMetalCaptureTiming()
         *us = uint64_t(frame) * 10000;
         return FRAME_TIMING_EXACT;
     };
-    CapturePresentationHistory history([](uint64_t, LI_CAPTURE_CLOCK_ESTIMATE*) { return false; });
+    auto historyStorage = std::make_unique<CapturePresentationHistory>(
+        [](uint64_t, LI_CAPTURE_CLOCK_ESTIMATE*) { return false; });
+    auto& history = *historyStorage;
     expect(!history.enableSptp(Backend::SampleLayer, lookup, clock), "sample layer stays separate");
     expect(history.enableSptp(Backend::Metal, lookup, clock), "Metal enables SPTP without a legacy clock");
     const auto submit = [](uint64_t id, uint64_t timeUs) {
@@ -5081,7 +5089,8 @@ void testVulkanCaptureTiming()
         *value = {0, 100, 1};
         return true;
     };
-    CapturePresentationHistory history(legacy);
+    auto historyStorage = std::make_unique<CapturePresentationHistory>(legacy);
+    auto& history = *historyStorage;
     expect(history.enableSptp(VrrNativePresentationBackend::Vulkan, lookup, clock),
            "Vulkan enables SPTP timing");
     VrrPresentFeedback feedback{};
@@ -5137,7 +5146,8 @@ void testVulkanCaptureTiming()
     history.recordFeedback(feedback, 0, 0, 22000, history.epoch(), {11, 0, true});
     expect(history.sptpTotals(23000).displaySamples == 1, "only current Vulkan feedback is accepted");
 
-    CapturePresentationHistory molten(legacy);
+    auto moltenStorage = std::make_unique<CapturePresentationHistory>(legacy);
+    auto& molten = *moltenStorage;
     molten.enableSptp(VrrNativePresentationBackend::Vulkan, lookup, clock);
     feedback = {};
     feedback.nativeBackend = VrrNativePresentationBackend::Vulkan;
@@ -5159,7 +5169,8 @@ void testVulkanCaptureTiming()
            "SPTP capture to display (MoltenVK est.): 9.00 ms avg (1 frame)\n",
            "MoltenVK reports share the legacy endpoint and have a distinct SPTP average");
 
-    CapturePresentationHistory windowsVulkan(legacy);
+    auto windowsVulkanStorage = std::make_unique<CapturePresentationHistory>(legacy);
+    auto& windowsVulkan = *windowsVulkanStorage;
     windowsVulkan.enableSptp(VrrNativePresentationBackend::Vulkan, lookup, clock);
     feedback = {};
     feedback.nativeBackend = VrrNativePresentationBackend::Vulkan;
@@ -5221,7 +5232,8 @@ int main()
     runNamed("testCompositionCaptureTiming()", testCompositionCaptureTiming);
     runNamed("testDxgiCaptureTiming()", testDxgiCaptureTiming);
     runNamed("testReceiveDeadlineMath()", [&] { testReceiveDeadlineMath(); });
-    Vrr13::ReadinessWindow averageWindow;
+    auto averageWindowStorage = std::make_unique<Vrr13::ReadinessWindow>();
+    auto& averageWindow = *averageWindowStorage;
     averageWindow.record(1000000, 500, false);
     averageWindow.record(1001000, 1500, false);
     averageWindow.record(1002000, 0, false);
