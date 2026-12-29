@@ -2120,7 +2120,8 @@ bool Session::startConnectionAsync()
 
     SERVER_INFORMATION hostInfo;
     LiInitializeServerInformation(&hostInfo);
-#if (defined(HAVE_LIBPLACEBO_VULKAN) && defined(Q_OS_LINUX)) || (defined(Q_OS_WIN) && defined(HAVE_FFMPEG))
+#if (defined(HAVE_LIBPLACEBO_VULKAN) && defined(Q_OS_LINUX)) || \
+    (defined(HAVE_FFMPEG) && (defined(Q_OS_WIN) || defined(Q_OS_MACOS)))
     // SDP negotiation precedes final renderer selection. Request every capture
     // on hosts advertising SPTP, even if the legacy clock isn't negotiated.
     hostInfo.sptpPort = captureTimingRequested() ? m_Computer->sptpPort : 0;

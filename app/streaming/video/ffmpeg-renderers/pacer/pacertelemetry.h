@@ -137,6 +137,7 @@ public:
                     decltype(&LiGetClockSyncStats) clock)
     {
         if (backend != VrrNativePresentationBackend::Vulkan &&
+                backend != VrrNativePresentationBackend::Metal &&
                 backend != VrrNativePresentationBackend::Composition &&
                 backend != VrrNativePresentationBackend::Dxgi) return false;
         m_SptpBackend = backend;
@@ -277,8 +278,11 @@ public:
                     m_Tracker->trackPresent(event.submissionId, identity, event.submissionUs);
                 const bool composition = m_SptpBackend == VrrNativePresentationBackend::Composition;
                 uint64_t discardThrough = feedback.captureDiscardThroughId;
+                // Only Vulkan can supply a Gamescope estimate. Metal needs
+                // presentedTime, even when the legacy HUD has a DisplayLink target.
                 if (event.displayValid && event.displayId && !feedback.captureDisplayIsNested &&
-                        (!composition || kind == PresentationTimeKind::DisplayEvent)) {
+                        (kind == PresentationTimeKind::DisplayEvent ||
+                         m_SptpBackend == VrrNativePresentationBackend::Vulkan)) {
                     m_Tracker->notifyDisplayed(event.displayId, event.displayUs,
                                                kind == PresentationTimeKind::DisplayEstimate);
                     // Composition emits strictly increasing independent-flip IDs.

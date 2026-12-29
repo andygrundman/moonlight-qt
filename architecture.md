@@ -16,7 +16,8 @@ below-refresh maximum FPS preset. Ultra Low Latency requests a qualified native
 presenter independently. The original latency HUD sections reflect the M6 changes on
 top of `61cff94a`. The DXGI SPTP integration extends the Vulkan and D3D11
 Composition comparison in `cba233b8` with common-c `8686ec1b`. Windows Vulkan
-observation builds on the DXGI integration in `c09c1de2`.
+observation builds on the DXGI integration in `c09c1de2`. Metal SPTP extends
+the presentation history in `aeeeff66`.
 The original Valve Steam Link SLVideo decoder owns its own external presentation.
 The opt-in Windows Composition gap refresh uses first-packet RTP timing and
 verified independent-flip feedback as described in section 10.4.
@@ -152,14 +153,14 @@ decode result with the metadata only when it queues an output. The presentation
 history tracks successful native submissions by ID and drops duplicate host
 captures, unmatched events, and retired clock or display epochs.
 
-Linux Vulkan and Windows FFmpeg builds also read `SptpPort` from server info.
+Linux Vulkan, Windows FFmpeg and macOS FFmpeg builds use `SptpPort` from server info.
 Unless capture timing is disabled, a nonzero port enables SPTP and requests
 every frame's capture timestamp (`frameTimingIntervalMs = 1`). This negotiation
 precedes final renderer selection. After any startup fallback, the pacer enables
 [PresentTracker](app/streaming/video/ffmpeg-renderers/pacer/presenttracker.h)
-for Linux Vulkan, Windows D3D11 (Composition or DXGI), or Windows Vulkan
-when its pixel-out observer initialized. It accepts feedback only from
-the selected presenter.
+for Linux Vulkan, Windows D3D11 (Composition or DXGI), Windows Vulkan with
+an initialized pixel-out observer, or macOS Metal. It accepts feedback only
+from the selected presenter. The macOS sample layer remains outside SPTP.
 This path works independently of the legacy capture header and clock.
 Common-c converts the host's monotonic nanoseconds to client microseconds
 using its SPTP offset and drift estimate. Frame timing packets arrive separately
@@ -1892,6 +1893,17 @@ read spanning over 500 µs rejects the prediction. The presented handler's
 matched `presentedTime` takes precedence. The adaptive Metal worker does
 not start another display link to obtain predictions. It uses matched
 drawable reports or recent timing history when available.
+
+For the SPTP comparison, [VTMetalRenderer](app/streaming/video/ffmpeg-renderers/vt_metal.mm)
+uses only a matched drawable's `presentedTime`. Buffered playback records the
+frame identity and submission serial before command-buffer commit. Its
+presented handler reports that serial through the original history epoch.
+Adaptive playback associates each new serial with its own frame and reports
+the latest completed drawable separately. Repeated reports count once.
+If multiple callbacks arrive between adaptive submissions, only the newest
+serial is observed. Skipped reports, DisplayLink targets and estimated
+refresh times never complete an SPTP sample. The tracker retries late host
+metadata on feedback and stats reads independently of the legacy HUD.
 
 An Auto VideoToolbox renderer request uses `VTMetalRenderer` when either VRR
 playback or the matching startup renderer probe is requested. The probe does

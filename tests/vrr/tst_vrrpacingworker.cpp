@@ -4980,6 +4980,81 @@ void testCompositionCaptureTiming()
            "a fresh Composition epoch can reuse IDs without losing cumulative totals");
 }
 
+void testMetalCaptureTiming()
+{
+    using Backend = VrrNativePresentationBackend;
+    using Kind = Vrr13::PresentationTimeKind;
+    static bool ready;
+    static uint32_t resets;
+    ready = false;
+    resets = 0;
+    const auto clock = [](PCLOCK_SYNC_STATS stats) {
+        stats->state = CLOCK_SYNC_STATE_SYNCED;
+        stats->resets = resets;
+        return true;
+    };
+    const auto lookup = [](int frame, uint32_t rtp, uint64_t* us) {
+        if (!ready || rtp != uint32_t(frame * 750)) return FRAME_TIMING_NONE;
+        *us = uint64_t(frame) * 10000;
+        return FRAME_TIMING_EXACT;
+    };
+    CapturePresentationHistory history([](uint64_t, LI_CAPTURE_CLOCK_ESTIMATE*) { return false; });
+    expect(!history.enableSptp(Backend::SampleLayer, lookup, clock), "sample layer stays separate");
+    expect(history.enableSptp(Backend::Metal, lookup, clock), "Metal enables SPTP without a legacy clock");
+    const auto submit = [](uint64_t id, uint64_t timeUs) {
+        VrrPresentFeedback f{};
+        f.nativeBackend = Backend::Metal;
+        f.nativeBackendValid = f.presented = f.submissionIdValid = f.submissionTimeValid = true;
+        f.submissionId = id;
+        f.submissionTimeUs = timeUs;
+        return f;
+    };
+
+    // Buffered Metal publishes a submission before commit and a standalone callback later.
+    auto first = submit(41, 12000);
+    first.captureNextRefreshUs = 15000;
+    history.recordFeedback(first, 0, 0, 12000, 0, {1, 750, true});
+    VrrPresentFeedback callback{};
+    callback.nativeBackendValid = callback.latchSampleValid = true;
+    callback.nativeBackend = Backend::Metal;
+    callback.latchSubmissionId = 41;
+    callback.latchTimeKind = Kind::DisplayEstimate;
+    callback.latchTimeUs = 15000;
+    history.recordFeedback(callback, 0, 0, 16000);
+    ready = true;
+    expect(!history.sptpTotals(16000).samples(), "DisplayLink targets and estimates cannot complete Metal");
+    ready = false;
+    callback.latchTimeKind = Kind::DisplayEvent;
+    callback.latchTimeUs = 17000;
+    history.recordFeedback(callback, 0, 0, 18000);
+    expect(!history.sptpTotals(19000).samples(), "presented drawable waits for host capture");
+
+    // Adaptive feedback pairs a new submission with a previous drawable's serial.
+    history.recordFeedback(submit(42, 22000), 0, 0, 22000, 0, {2, 1500, true});
+    auto adaptive = submit(43, 32000);
+    adaptive.latchSampleValid = true;
+    adaptive.latchTimeKind = Kind::DisplayEvent;
+    adaptive.latchSubmissionId = 42;
+    adaptive.latchTimeUs = 28000;
+    history.recordFeedback(adaptive, 0, 0, 33000, 0, {3, 2250, true});
+    ready = true;
+    const auto totals = history.sptpTotals(160000);
+    expect(totals.displaySamples == 2 && totals.displayUs == 15000 && !totals.estimateSamples,
+           "both Metal paths resolve exact late metadata by drawable serial");
+    history.recordFeedback(callback, 0, 0, 161000);
+    ++resets;
+    callback.latchSubmissionId = 43;
+    callback.latchTimeUs = 38000;
+    history.recordFeedback(callback, 0, 0, 162000);
+    const auto oldEpoch = history.epoch();
+    history.reset();
+    history.recordFeedback(submit(44, 164000), 0, 0, 164000, 0, {4, 3000, true});
+    callback.latchSubmissionId = 44;
+    callback.latchTimeUs = 168000;
+    history.recordFeedback(callback, 0, 0, 169000, oldEpoch);
+    expect(history.sptpTotals(170000).samples() == 2, "duplicate and retired Metal callbacks are ignored");
+}
+
 void testVulkanCaptureTiming()
 {
     using Vrr13::PresentationTimeKind;
@@ -5120,6 +5195,7 @@ void testVulkanCaptureTiming()
 int main()
 {
     runNamed("testVulkanCaptureTiming()", testVulkanCaptureTiming);
+    runNamed("testMetalCaptureTiming()", testMetalCaptureTiming);
     runNamed("testCompositionCaptureTiming()", testCompositionCaptureTiming);
     runNamed("testDxgiCaptureTiming()", testDxgiCaptureTiming);
     runNamed("testReceiveDeadlineMath()", [&] { testReceiveDeadlineMath(); });

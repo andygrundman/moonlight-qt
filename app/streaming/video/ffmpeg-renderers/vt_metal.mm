@@ -703,6 +703,11 @@ public:
         [commandBuffer waitUntilCompleted];
     }}
 
+    VrrNativePresentationBackend sptpBackend() const override
+    {
+        return VrrNativePresentationBackend::Metal;
+    }
+
     IVrrFramePresenter* getVrrFramePresenter() override
     {
         return this;
